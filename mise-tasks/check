@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="What CI checks bar the audit: workflows, format, lint with warnings as errors, tests, the changelog"
+set -euo pipefail
+actionlint
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+mise run changelog --lint

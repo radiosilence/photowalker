@@ -1,0 +1,297 @@
+//! Strava's API, as far as this needs it: signing in, listing activities and
+//! reading where one went. <https://developers.strava.com/docs/reference/>
+
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use jiff::{Timestamp, tz::Offset};
+use reqwest::{
+    StatusCode,
+    blocking::{Client, RequestBuilder, Response},
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use url::Url;
+
+use crate::{
+    credentials::{App, Credentials, Tokens},
+    track::{Place, Track},
+};
+
+/// Moves to `https://api-v3.strava.com`, which opens on 4 January 2027. Strava
+/// has not said when this one closes.
+const API: &str = "https://www.strava.com/api/v3";
+const OAUTH: &str = "https://www.strava.com/oauth";
+
+/// Includes walks only their owner can see, and the parts of any walk that a
+/// privacy zone hides, such as the first streets from home.
+pub const SCOPE: &str = "activity:read_all";
+
+/// The most Strava returns at once.
+const PAGE: usize = 200;
+
+/// Refreshed when it has less than this left, so it outlives a run.
+const FRESH_SECONDS: i64 = 300;
+
+pub struct Strava {
+    http: Client,
+    api: String,
+    oauth: String,
+}
+
+#[derive(Deserialize)]
+struct TokenAnswer {
+    access_token: String,
+    refresh_token: String,
+    expires_at: i64,
+    scope: Option<String>,
+    athlete: Option<Athlete>,
+}
+
+#[derive(Deserialize)]
+struct Athlete {
+    firstname: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Summary {
+    id: u64,
+    name: String,
+    start_date: Timestamp,
+    /// Local time written as though it were UTC.
+    start_date_local: Timestamp,
+    elapsed_time: i64,
+    #[serde(default)]
+    start_latlng: Option<Vec<f64>>,
+}
+
+pub struct Walk {
+    pub id: u64,
+    pub name: String,
+    pub start: i64,
+    pub end: i64,
+    pub offset: Offset,
+}
+
+#[derive(Deserialize)]
+struct Stream<T> {
+    data: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct Streams {
+    time: Option<Stream<i64>>,
+    latlng: Option<Stream<[f64; 2]>>,
+    altitude: Option<Stream<f64>>,
+}
+
+impl Strava {
+    pub fn new() -> Result<Self> {
+        // Tests point this at a server of their own.
+        let test = std::env::var("PHOTOWALKER_STRAVA").ok();
+        let base = |real: &str, path: &str| match &test {
+            Some(url) => format!("{url}{path}"),
+            None => real.to_owned(),
+        };
+        Ok(Self {
+            http: Client::builder()
+                .timeout(Duration::from_secs(30))
+                .user_agent("photowalker")
+                .build()?,
+            api: base(API, "/api"),
+            oauth: base(OAUTH, "/oauth"),
+        })
+    }
+
+    /// The page on which the user lets the app read their walks.
+    pub fn sign_in_page(&self, app: &App, redirect: &str, state: &str) -> Result<Url> {
+        Ok(Url::parse_with_params(
+            &format!("{}/authorize", self.oauth),
+            [
+                ("client_id", app.client_id.as_str()),
+                ("redirect_uri", redirect),
+                ("response_type", "code"),
+                ("approval_prompt", "auto"),
+                ("scope", SCOPE),
+                ("state", state),
+            ],
+        )?)
+    }
+
+    pub fn exchange(&self, app: App, code: &str) -> Result<Credentials> {
+        let answer = self.token(
+            &app,
+            &[("grant_type", "authorization_code"), ("code", code)],
+        )?;
+        // The user can untick a scope and still press Authorize.
+        let granted = answer.scope.as_deref().unwrap_or(SCOPE);
+        if !granted.split([' ', ',']).any(|scope| scope == SCOPE) {
+            bail!(
+                "Strava was not allowed to share private activities; connect again and leave that box ticked"
+            );
+        }
+        Ok(Credentials {
+            name: answer.athlete.and_then(|athlete| athlete.firstname),
+            app,
+            tokens: Tokens {
+                access: answer.access_token,
+                refresh: answer.refresh_token,
+                expires_at: answer.expires_at,
+            },
+        })
+    }
+
+    /// Renews the access token when it is running out. Strava forgets the old
+    /// refresh token at once, so the new one is saved before anything else.
+    pub fn renew(&self, credentials: &mut Credentials) -> Result<()> {
+        if credentials.tokens.expires_at - Timestamp::now().as_second() > FRESH_SECONDS {
+            return Ok(());
+        }
+        let refresh = credentials.tokens.refresh.clone();
+        let answer = self.token(
+            &credentials.app,
+            &[("grant_type", "refresh_token"), ("refresh_token", &refresh)],
+        )?;
+        credentials.tokens = Tokens {
+            access: answer.access_token,
+            refresh: answer.refresh_token,
+            expires_at: answer.expires_at,
+        };
+        credentials.save()
+    }
+
+    pub fn revoke(&self, credentials: &Credentials) -> Result<()> {
+        let request = self
+            .http
+            .post(format!("{}/revoke", self.oauth))
+            .basic_auth(
+                &credentials.app.client_id,
+                Some(&credentials.app.client_secret),
+            )
+            .form(&[("token", &credentials.tokens.refresh)]);
+        send(request)?;
+        Ok(())
+    }
+
+    /// Every activity with a route that started between two instants, oldest
+    /// first. A ride is as good as a walk.
+    pub fn walks(&self, credentials: &Credentials, after: i64, before: i64) -> Result<Vec<Walk>> {
+        let mut walks = Vec::new();
+        for page in 1.. {
+            let request = self
+                .http
+                .get(format!("{}/athlete/activities", self.api))
+                .bearer_auth(&credentials.tokens.access)
+                .query(&[("after", after / 1000), ("before", before / 1000)])
+                .query(&[("page", page), ("per_page", PAGE)]);
+            let found: Vec<Summary> = read(request)?;
+            let last = found.is_empty();
+            for activity in found {
+                if activity.start_latlng.is_none_or(|at| at.is_empty()) {
+                    continue;
+                }
+                let start = activity.start_date.as_millisecond();
+                let ahead = activity.start_date_local.as_second() - activity.start_date.as_second();
+                walks.push(Walk {
+                    id: activity.id,
+                    name: activity.name,
+                    start,
+                    end: start + activity.elapsed_time * 1000,
+                    offset: Offset::from_seconds(ahead.try_into()?)?,
+                });
+            }
+            // A page can come back short without being the last.
+            if last {
+                break;
+            }
+        }
+        walks.sort_by_key(|walk| walk.start);
+        Ok(walks)
+    }
+
+    pub fn track(&self, credentials: &Credentials, walk: &Walk) -> Result<Track> {
+        let request = self
+            .http
+            .get(format!("{}/activities/{}/streams", self.api, walk.id))
+            .bearer_auth(&credentials.tokens.access)
+            .query(&[("keys", "time,latlng,altitude"), ("key_by_type", "true")]);
+        let streams: Streams = read(request)?;
+        let (Some(time), Some(latlng)) = (streams.time, streams.latlng) else {
+            return Ok(Track::new(Vec::new()));
+        };
+        let altitude = streams
+            .altitude
+            .map(|stream| stream.data)
+            .unwrap_or_default();
+        let points = time.data.into_iter().zip(latlng.data).enumerate();
+        Ok(Track::new(
+            points
+                .map(|(i, (seconds, [latitude, longitude]))| {
+                    let place = Place {
+                        latitude,
+                        longitude,
+                        altitude: altitude.get(i).copied(),
+                    };
+                    (walk.start + seconds * 1000, place)
+                })
+                .collect(),
+        ))
+    }
+
+    fn token(&self, app: &App, grant: &[(&str, &str)]) -> Result<TokenAnswer> {
+        let request = self.http.post(format!("{}/token", self.oauth)).form(
+            &[
+                ("client_id", app.client_id.as_str()),
+                ("client_secret", app.client_secret.as_str()),
+            ]
+            .iter()
+            .chain(grant)
+            .collect::<Vec<_>>(),
+        );
+        let answer = request.send().context("cannot reach Strava")?;
+        if matches!(
+            answer.status(),
+            StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED
+        ) {
+            bail!("Strava refused the sign-in; check the client ID and secret, and connect again");
+        }
+        parse(checked(answer)?)
+    }
+}
+
+fn read<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
+    parse(send(request)?)
+}
+
+fn parse<T: DeserializeOwned>(answer: Response) -> Result<T> {
+    answer.json().context("Strava's answer was not understood")
+}
+
+fn send(request: RequestBuilder) -> Result<Response> {
+    checked(request.send().context("cannot reach Strava")?)
+}
+
+fn checked(answer: Response) -> Result<Response> {
+    #[derive(Deserialize)]
+    struct Fault {
+        message: String,
+    }
+    let status = answer.status();
+    if status.is_success() {
+        return Ok(answer);
+    }
+    match status {
+        StatusCode::UNAUTHORIZED => {
+            bail!("Strava no longer accepts this connection; connect again")
+        }
+        StatusCode::TOO_MANY_REQUESTS => {
+            bail!(
+                "Strava's request limit is used up; it resets every quarter of an hour, and the day's at midnight UTC"
+            )
+        }
+        _ => {}
+    }
+    match answer.json::<Fault>() {
+        Ok(fault) => bail!("Strava answered {status}: {}", fault.message),
+        Err(_) => bail!("Strava answered {status}"),
+    }
+}

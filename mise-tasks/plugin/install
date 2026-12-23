@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Build the plug-in and install it where Lightroom Classic loads plug-ins by itself (macOS)"
+#MISE depends=["plugin:package"]
+set -euo pipefail
+[ "$(uname)" = Darwin ] || { echo 'Lightroom Classic is needed, so this runs on macOS only'; exit 1; }
+modules="$HOME/Library/Application Support/Adobe/Lightroom/Modules"
+mkdir -p "$modules"
+rm -rf "$modules/photowalker.lrplugin"
+cp -R target/plugin/photowalker.lrplugin "$modules/"
+echo "Installed. Restart Lightroom Classic, then connect Strava in File > Plug-in Manager > Photowalker."
