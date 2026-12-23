@@ -88,7 +88,7 @@ impl Clock {
 }
 
 /// `+02:00`, `-3:30` or `0`.
-fn offset(text: &str) -> Option<Offset> {
+pub fn offset(text: &str) -> Option<Offset> {
     let (sign, digits) = match text.strip_prefix('-') {
         Some(rest) => (-1, rest),
         None => (1, text.strip_prefix('+').unwrap_or(text)),

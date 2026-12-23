@@ -28,19 +28,21 @@ pub enum Error {
     Empty,
 }
 
-/// Reads whichever kind the bytes are, going by what they say rather than the
-/// file's name.
-pub fn read(bytes: &[u8]) -> Result<Track, Error> {
-    let points = if bytes.get(8..12) == Some(b".FIT") {
-        fit(bytes)?
+/// The walks in a file, of whichever kind its bytes say it is.
+pub fn read(bytes: &[u8]) -> Result<Vec<Track>, Error> {
+    let recordings = if bytes.get(8..12) == Some(b".FIT") {
+        vec![fit(bytes)?]
     } else {
         xml(std::str::from_utf8(bytes).map_err(|_| Error::Unknown)?)?
     };
-    let track = Track::new(points);
-    match track.span() {
-        Some(_) => Ok(track),
-        None => Err(Error::Empty),
+    let walks: Vec<_> = recordings
+        .into_iter()
+        .flat_map(|points| Track::new(points).split())
+        .collect();
+    if walks.is_empty() {
+        return Err(Error::Empty);
     }
+    Ok(walks)
 }
 
 /// How far ahead of UTC clocks were at a place, at an instant. No track file
@@ -52,14 +54,22 @@ pub fn offset(place: Place, at: i64) -> Offset {
     Timestamp::from_millisecond(at).map_or(Offset::UTC, |at| zone.to_offset(at))
 }
 
-fn xml(text: &str) -> Result<Vec<(i64, Place)>, Error> {
+type Points = Vec<(i64, Place)>;
+
+/// The points of each recording, which may overlap when a file holds two
+/// people's.
+fn xml(text: &str) -> Result<Vec<Points>, Error> {
     let document = Document::parse(text)?;
-    let point = match document.root_element().tag_name().name() {
-        "gpx" => gpx,
-        "TrainingCenterDatabase" => tcx,
+    let (recording, point): (_, fn(Node) -> _) = match document.root_element().tag_name().name() {
+        "gpx" => ("trk", gpx),
+        "TrainingCenterDatabase" => ("Activity", tcx),
         _ => return Err(Error::Unknown),
     };
-    Ok(document.descendants().filter_map(point).collect())
+    Ok(document
+        .descendants()
+        .filter(|node| node.tag_name().name() == recording)
+        .map(|node| node.descendants().filter_map(point).collect())
+        .collect())
 }
 
 fn gpx(node: Node) -> Option<(i64, Place)> {
@@ -101,7 +111,7 @@ fn time(node: Node, name: &str) -> Option<i64> {
     Some(at.as_millisecond())
 }
 
-fn fit(bytes: &[u8]) -> Result<Vec<(i64, Place)>, Error> {
+fn fit(bytes: &[u8]) -> Result<Points, Error> {
     let records = fitparser::from_bytes(bytes).map_err(|error| Error::Fit(error.to_string()))?;
     let point = |record: &fitparser::FitDataRecord| {
         let field = |name: &str| {
@@ -139,7 +149,9 @@ mod tests {
     use super::*;
 
     fn only(bytes: &[u8]) -> (i64, Place) {
-        let track = read(bytes).expect("a track");
+        let mut walks = read(bytes).expect("a track");
+        assert_eq!(walks.len(), 1);
+        let track = walks.remove(0);
         let (start, end) = track.span().expect("points");
         assert_eq!(start, end);
         (start, track.at(start, 0).expect("the point").0)
@@ -160,10 +172,27 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_several_days_is_several_walks_and_an_altitude_is_a_number() {
+        let point = |time| {
+            format!(r#"<trkpt lat="30" lon="31"><ele>NaN</ele><time>{time}Z</time></trkpt>"#)
+        };
+        let [a, b, c] = [
+            "2026-12-15T07:00:00",
+            "2026-12-16T07:00:00",
+            "2026-12-15T07:00:00",
+        ]
+        .map(point);
+        let walks =
+            read(format!("<gpx><trk>{a}{b}</trk><trk>{c}</trk></gpx>").as_bytes()).expect("walks");
+        assert_eq!(walks.len(), 3);
+        assert_eq!(walks[0].start().expect("a point").altitude, None);
+    }
+
+    #[test]
     fn a_tcx_point_is_read() {
         let tcx = r#"<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
-            <Trackpoint><Time>2026-12-15T07:42:01.000Z</Time><Position><LatitudeDegrees>30.05</LatitudeDegrees>
-            <LongitudeDegrees>31.25</LongitudeDegrees></Position></Trackpoint></TrainingCenterDatabase>"#;
+            <Activity><Trackpoint><Time>2026-12-15T07:42:01.000Z</Time><Position><LatitudeDegrees>30.05</LatitudeDegrees>
+            <LongitudeDegrees>31.25</LongitudeDegrees></Position></Trackpoint></Activity></TrainingCenterDatabase>"#;
         let (at, place) = only(tcx.as_bytes());
         assert_eq!(
             (at, place.latitude, place.altitude),

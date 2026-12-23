@@ -60,8 +60,22 @@ impl Track {
         points.retain(|(_, p)| {
             (-90.0..=90.0).contains(&p.latitude) && (-180.0..=180.0).contains(&p.longitude)
         });
+        // A file can say NaN, and a photo cannot.
+        for (_, place) in &mut points {
+            place.altitude = place.altitude.filter(|metres| metres.abs() < 100_000.0);
+        }
         points.sort_by_key(|(at, _)| *at);
         Self(points)
+    }
+
+    /// The recordings in it, cut at every hole too long to be a pause. Nothing
+    /// is lost, since a moment in one has no place either way, and a week in
+    /// one file is not mistaken for one long walk.
+    pub fn split(self) -> Vec<Self> {
+        self.0
+            .chunk_by(|(before, _), (after, _)| after - before <= STILL_MS)
+            .map(|points| Self(points.to_vec()))
+            .collect()
     }
 
     /// When the first and last points were.

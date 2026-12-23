@@ -5,13 +5,15 @@
 //! Lightroom keeps its own edits to it. A JPEG, a DNG or a TIFF has the place
 //! put in the file, which is where Lightroom looks for theirs.
 
+mod read;
 pub mod sidecar;
 mod tiff;
 
-use std::io::{Read, Seek};
+use std::io;
 
 use jiff::{civil::DateTime, tz::Offset};
-use nom_exif::{Exif, ExifDateTime, ExifTag, MediaParser, MediaSource};
+
+pub use read::read;
 
 use crate::track::Place;
 
@@ -19,6 +21,8 @@ use crate::track::Place;
 pub enum Error {
     #[error("its metadata cannot be read: {0}")]
     Unreadable(#[from] nom_exif::Error),
+    #[error(transparent)]
+    Io(#[from] io::Error),
     #[error("it is damaged, or not the kind of file its name says")]
     Damaged,
     #[error("it has no room for a location")]
@@ -54,33 +58,6 @@ pub struct Taken {
     pub offset: Option<Offset>,
     /// Whether it already has a place.
     pub located: bool,
-}
-
-/// Reads a photo's metadata, which is near the start of most, so little of
-/// the file is read.
-pub fn read(photo: impl Read + Seek) -> Result<Taken, Error> {
-    let source = MediaSource::seekable(photo)?;
-    let exif: Exif = match MediaParser::new().parse_exif(source) {
-        Ok(exif) => exif.into(),
-        Err(nom_exif::Error::ExifNotFound) => return Ok(Taken::default()),
-        Err(error) => return Err(error.into()),
-    };
-    let time = exif
-        .get(ExifTag::DateTimeOriginal)
-        .and_then(|value| value.as_datetime());
-    let offset = time.and_then(|time| match time {
-        ExifDateTime::Aware(time) => Offset::from_seconds(time.offset().local_minus_utc()).ok(),
-        ExifDateTime::Naive(_) => None,
-    });
-    Ok(Taken {
-        wall: time.and_then(|time| time.into_naive().format("%FT%T").to_string().parse().ok()),
-        offset,
-        // An empty GPS block, as a camera with no fix writes, is no place.
-        located: exif
-            .gps_info()
-            .and_then(|gps| gps.latitude_decimal())
-            .is_some_and(f64::is_finite),
-    })
 }
 
 /// The whole of a JPEG, DNG or TIFF again, with its place in it. Nothing
@@ -120,7 +97,7 @@ fn jpeg(photo: &[u8], place: Place) -> Result<Vec<u8>, Error> {
         if head[1] == 0xe1 && body.starts_with(EXIF) && exif.is_none() {
             exif = Some((at, end));
         }
-        if head[1] == 0xe1 && body.starts_with(XMP) && sidecar::mentions_place(body) {
+        if head[1] == 0xe1 && body.starts_with(XMP) && sidecar::has_place(&body[XMP.len()..]) {
             return Err(Error::InXmp);
         }
         at = end;
@@ -142,6 +119,8 @@ fn jpeg(photo: &[u8], place: Place) -> Result<Vec<u8>, Error> {
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
+
+    use nom_exif::{Exif, MediaParser, MediaSource};
 
     use super::*;
 
@@ -186,7 +165,7 @@ mod tests {
         file.extend(four(0));
         file.extend(b"2026:12:15 09:52:30\0");
         file.extend(b"+02:00\0\0");
-        // The reader wants more than this holds before it looks at anything.
+        // nom-exif, which checks what is written, wants more than this holds.
         file.resize(256, 0);
         file
     }
@@ -255,9 +234,60 @@ mod tests {
         assert!(tagged.ends_with(&file[file.len() - 9..]));
     }
 
+    /// A CR3 as far as its metadata goes: Canon's box in `moov`, holding the
+    /// time and the place as TIFFs of their own.
+    fn cr3_file(located: bool) -> Vec<u8> {
+        let boxed = |kind: &[u8], body: &[u8]| {
+            let length = u32::try_from(body.len() + 8).expect("small").to_be_bytes();
+            [&length[..], kind, body].concat()
+        };
+        // The Exif directory of a TIFF is at 26; here it is the first.
+        let mut time = tiff_file(true);
+        time[4..8].copy_from_slice(&26_u32.to_be_bytes());
+        let place = if located {
+            let mut place = tiff::with_place(&tiff_file(true), PLACE).expect("place");
+            place[4..8].copy_from_slice(&256_u32.to_be_bytes());
+            place
+        } else {
+            b"MM\0\x2a\0\0\0\x08\0\0\0\0\0\0".to_vec()
+        };
+        let uuid = b"\x85\xc0\xb6\x87\x82\x0f\x11\xe0\x81\x11\xf4\xce\x46\x2b\x6a\x48";
+        let canon = [&uuid[..], &boxed(b"CMT2", &time), &boxed(b"CMT4", &place)].concat();
+        let moov = boxed(b"moov", &boxed(b"uuid", &canon));
+        [boxed(b"ftyp", b"crx \0\0\0\x01"), moov].concat()
+    }
+
+    #[test]
+    fn a_cr3_says_its_zone_and_whether_it_has_a_place() {
+        for located in [false, true] {
+            let taken = read(Cursor::new(cr3_file(located))).expect("read");
+            assert_eq!(taken.wall, "2026-12-15T09:52:30".parse().ok());
+            assert_eq!(taken.offset.map(Offset::seconds), Some(7200));
+            assert_eq!(taken.located, located);
+        }
+    }
+
+    #[test]
+    fn what_else_the_camera_knew_of_a_place_is_kept() {
+        // A compass bearing and no fix.
+        let mut file = tiff::with_place(&tiff_file(false), PLACE).expect("place");
+        let latitude = file[256..]
+            .windows(4)
+            .position(|entry| entry == [2, 0, 5, 0])
+            .expect("latitude")
+            + 256;
+        file[latitude] = 17;
+        assert!(!read(Cursor::new(&file)).expect("read").located);
+        let tagged = with_place(&file, PLACE).expect("tag");
+        assert!(read(Cursor::new(&tagged)).expect("read").located);
+        let source = MediaSource::seekable(Cursor::new(tagged)).expect("source");
+        let exif: Exif = MediaParser::new().parse_exif(source).expect("exif").into();
+        assert!(exif.get(nom_exif::ExifTag::GPSImgDirection).is_some());
+    }
+
     #[test]
     fn a_file_cut_short_is_refused_and_never_panics() {
-        for file in [tiff_file(false), jpeg_file()] {
+        for file in [tiff_file(false), jpeg_file(), cr3_file(true)] {
             for end in 0..file.len() {
                 let _ = with_place(&file[..end], PLACE);
                 let _ = read(Cursor::new(file[..end].to_vec()));

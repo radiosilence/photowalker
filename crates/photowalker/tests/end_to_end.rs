@@ -464,7 +464,7 @@ fn the_plug_in_learns_the_cameras_zone_from_the_photos_file() {
     let (home, strava) = (Home::new(), Strava::start());
     let track = home.0.path().join("walk.gpx");
     fs::write(&track, GPX.replace("T07:", "T14:")).expect("track");
-    let file = home.0.path().join("1.nef");
+    let file = home.0.path().join("1.orf");
     fs::write(&file, photo("-05:00")).expect("photo");
     let photos = format!(
         "{{ {{ dateTimeOriginalISO8601 = '2026-12-15T09:42:30', path = '{}' }} }}",
@@ -555,6 +555,62 @@ fn tag_reports_a_file_it_cannot_tag_and_does_the_rest() {
     );
     let taken = photowalker_core::photo::read(fs::File::open(path("1.jpg")).expect("open"));
     assert!(taken.expect("read").located);
+}
+
+#[test]
+fn tag_leaves_apps_libraries_alone_and_takes_a_time_corrected_in_a_sidecar() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let folder = home.0.path().join("Pictures");
+    let library = folder.join("Photos Library.photoslibrary");
+    fs::create_dir_all(&library).expect("folder");
+    fs::write(library.join("1.jpg"), jpeg(&photo("+02:00"))).expect("jpeg");
+    // An hour out in the camera, and put right in Lightroom.
+    let mut wrong = photo("+02:00");
+    let hour = wrong
+        .windows(5)
+        .position(|text| text == b"09:42")
+        .expect("time");
+    wrong[hour + 1] = b'8';
+    fs::write(folder.join("2.nef"), wrong).expect("raw");
+    let sidecar = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF
+        xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""
+        xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:DateTimeOriginal="2026-12-15T09:42:30.00"/>
+        </rdf:RDF></x:xmpmeta>"#;
+    fs::write(folder.join("2.xmp"), sidecar).expect("sidecar");
+    let track = home.0.path().join("walk.gpx");
+    fs::write(&track, GPX).expect("track");
+    let arguments = [
+        "tag",
+        folder.to_str().expect("text"),
+        "--track",
+        track.to_str().expect("text"),
+    ];
+    let output = home.run(&strava, &arguments, "").expect("tag");
+    assert!(output.contains("1 of 1 photo can be placed"), "{output}");
+    let written = fs::read_to_string(folder.join("2.xmp")).expect("sidecar");
+    assert!(written.contains("30,0.300000N"), "{written}");
+}
+
+#[test]
+fn tag_takes_a_bare_name_and_never_writes_over_a_link_that_leads_nowhere() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let folder = home.0.path();
+    fs::write(folder.join("walk.gpx"), GPX).expect("track");
+    for name in ["1.nef", "2.nef"] {
+        fs::write(folder.join(name), photo("+02:00")).expect("raw");
+    }
+    std::os::unix::fs::symlink("/nowhere/2.xmp", folder.join("2.xmp")).expect("link");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_photowalker"));
+    command.args(["tag", "1.nef", "2.nef", "--track", "walk.gpx"]);
+    home.settle(&mut command, &strava);
+    let output = command.current_dir(folder).output().expect("run");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        errors.contains("1 failed") && errors.contains("following the link"),
+        "{errors}"
+    );
+    assert!(folder.join("1.xmp").is_file());
+    assert!(folder.join("2.xmp").is_symlink());
 }
 
 #[test]

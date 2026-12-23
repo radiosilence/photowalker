@@ -6,11 +6,19 @@ use std::{fmt::Write, ops::Range};
 
 use roxmltree::{Document, Node};
 
-use super::Error;
-use crate::track::Place;
+use super::{Error, Taken};
+use crate::{clock, track::Place};
 
 const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+
+const PLACE: [&str; 5] = [
+    "GPSVersionID",
+    "GPSLatitude",
+    "GPSLongitude",
+    "GPSAltitude",
+    "GPSAltitudeRef",
+];
 
 const EMPTY: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -18,10 +26,57 @@ const EMPTY: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
 </x:xmpmeta>
 "#;
 
-/// Whether some XMP, as bytes, holds a place.
-pub fn mentions_place(xmp: &[u8]) -> bool {
-    let name = b"GPSLatitude";
-    xmp.windows(name.len()).any(|window| window == name)
+/// Whether some XMP, as bytes, holds the photo's place. What cannot be read is
+/// said to if it mentions one, so that nothing is written over it.
+pub fn has_place(xmp: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(xmp);
+    let text = text.trim_matches(['\0', '\u{feff}']);
+    match Document::parse(text) {
+        Ok(document) => property(&document, "GPSLatitude").is_some(),
+        Err(_) => text.contains("GPSLatitude"),
+    }
+}
+
+/// What a sidecar says of when and where its photo was taken. Lightroom keeps
+/// a corrected capture time here, since it does not write to a raw file.
+pub fn read(xmp: &str) -> Taken {
+    let Ok(document) = Document::parse(xmp) else {
+        return Taken::default();
+    };
+    let time = property(&document, "DateTimeOriginal");
+    let zone = time.as_deref().and_then(|time| {
+        let after = "2026-01-01T".len();
+        let sign = time.get(after..)?.find(['+', '-'])?;
+        clock::offset(&time[after + sign..])
+    });
+    Taken {
+        wall: time.as_deref().and_then(clock::wall),
+        offset: zone,
+        located: has_place(xmp.as_bytes()),
+    }
+}
+
+/// The nodes that describe the photo itself. Others, deeper, describe what is
+/// in it, such as the places IPTC lets someone list, each with a latitude.
+fn descriptions<'a, 'i>(document: &'a Document<'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+    document
+        .descendants()
+        .filter(|node| node.has_tag_name((RDF, "RDF")))
+        .flat_map(|rdf| rdf.children())
+        .filter(|node| node.has_tag_name((RDF, "Description")))
+}
+
+/// An Exif property of the photo, which XMP writes as an attribute or an
+/// element.
+fn property(document: &Document, name: &str) -> Option<String> {
+    descriptions(document).find_map(|node| {
+        let element = || {
+            node.children()
+                .find(|child| child.has_tag_name((EXIF, name)))
+        };
+        let text = node.attribute((EXIF, name)).or_else(|| element()?.text());
+        text.map(|text| text.trim().to_owned())
+    })
 }
 
 /// The sidecar with the place in it, in place of any it had. `xmp` is None
@@ -38,7 +93,7 @@ pub fn with_place(xmp: Option<&str>, place: Place) -> Result<String, Error> {
     let mut out = xmp.to_owned();
     out.insert_str(end, &description(place));
     // From the end back, so each range still holds; all are before `end`.
-    let mut old: Vec<_> = rdf.descendants().flat_map(places).collect();
+    let mut old: Vec<_> = descriptions(&document).flat_map(places).collect();
     old.sort_by_key(|range| range.start);
     for range in old.into_iter().rev() {
         out.replace_range(range, "");
@@ -46,17 +101,19 @@ pub fn with_place(xmp: Option<&str>, place: Place) -> Result<String, Error> {
     Ok(out)
 }
 
-/// Where a node, or an attribute of it, is part of a place. XMP allows both.
+/// Where a description's place is, as attributes and as elements.
 fn places<'a>(node: Node<'a, '_>) -> Vec<Range<usize>> {
     let ours =
-        |namespace: Option<&str>, name: &str| namespace == Some(EXIF) && name.starts_with("GPS");
-    if ours(node.tag_name().namespace(), node.tag_name().name()) {
-        return vec![node.range()];
-    }
-    node.attributes()
+        |namespace: Option<&str>, name: &str| namespace == Some(EXIF) && PLACE.contains(&name);
+    let attributes = node
+        .attributes()
         .filter(|attribute| ours(attribute.namespace(), attribute.name()))
-        .map(|attribute| attribute.range())
-        .collect()
+        .map(|attribute| attribute.range());
+    let elements = node
+        .children()
+        .filter(|child| ours(child.tag_name().namespace(), child.tag_name().name()))
+        .map(|child| child.range());
+    attributes.chain(elements).collect()
 }
 
 fn description(place: Place) -> String {
@@ -95,7 +152,7 @@ fn description(place: Place) -> String {
 mod tests {
     use super::*;
 
-    const PLACE: Place = Place {
+    const HERE: Place = Place {
         latitude: -33.5,
         longitude: 151.25,
         altitude: Some(12.5),
@@ -139,21 +196,41 @@ mod tests {
 
     #[test]
     fn a_new_sidecar_holds_the_place() {
-        let xmp = with_place(None, PLACE).expect("sidecar");
+        let xmp = with_place(None, HERE).expect("sidecar");
         assert_eq!(values(&xmp, "GPSLatitude"), ["33,30.000000S"]);
         assert_eq!(values(&xmp, "GPSLongitude"), ["151,15.000000E"]);
         assert_eq!(values(&xmp, "GPSAltitude"), ["1250/100"]);
-        assert!(mentions_place(xmp.as_bytes()));
+        assert!(has_place(xmp.as_bytes()));
     }
 
     #[test]
     fn a_place_replaces_the_old_one_and_leaves_every_edit() {
-        let xmp = with_place(Some(EDITED), PLACE).expect("sidecar");
+        let xmp = with_place(Some(EDITED), HERE).expect("sidecar");
         assert_eq!(values(&xmp, "GPSLatitude"), ["33,30.000000S"]);
         assert_eq!(values(&xmp, "GPSAltitude"), ["1250/100"]);
         assert_eq!(values(&xmp, "ExposureTime"), ["1/250"]);
         assert!(xmp.contains(r#"crs:Exposure2012="+0.35""#));
         assert!(xmp.starts_with("<?xpacket begin") && xmp.ends_with(r#"<?xpacket end="w"?>"#));
+    }
+
+    #[test]
+    fn only_the_photos_own_place_is_looked_at_and_replaced() {
+        let listed = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/"
+              xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
+              exif:GPSImgDirection="90/1" exif:DateTimeOriginal="2026-12-15T10:52:30.12+02:00">
+            <Iptc4xmpExt:LocationShown><rdf:Bag><rdf:li><rdf:Description
+              Iptc4xmpExt:City="Giza" exif:GPSLatitude="29,58.75N"/></rdf:li></rdf:Bag></Iptc4xmpExt:LocationShown>
+            </rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let taken = read(listed);
+        assert!(!taken.located);
+        assert_eq!(taken.offset.map(jiff::tz::Offset::seconds), Some(7200));
+        assert_eq!(taken.wall, "2026-12-15T10:52:30.12".parse().ok());
+        let xmp = with_place(Some(listed), HERE).expect("sidecar");
+        assert_eq!(values(&xmp, "GPSLatitude"), ["29,58.75N", "33,30.000000S"]);
+        assert_eq!(values(&xmp, "GPSImgDirection"), ["90/1"]);
+        assert!(read(&xmp).located);
     }
 
     #[test]
@@ -166,7 +243,7 @@ mod tests {
             r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>"#,
         ] {
             assert!(
-                matches!(with_place(Some(text), PLACE), Err(Error::Sidecar)),
+                matches!(with_place(Some(text), HERE), Err(Error::Sidecar)),
                 "{text}"
             );
         }

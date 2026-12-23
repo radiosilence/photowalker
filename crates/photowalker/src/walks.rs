@@ -82,18 +82,19 @@ impl Matching {
         let mut tracks = Vec::new();
         for file in &self.tracks {
             let read = || -> Result<_> { Ok(trackfile::read(&fs::read(file)?)?) };
-            let track = read().with_context(|| format!("{}", file.display()))?;
-            let (Some((start, end)), Some(place)) = (track.span(), track.start()) else {
-                continue;
-            };
             let name = file.file_name().unwrap_or(file.as_os_str());
-            walks.push(Walk {
-                name: name.to_string_lossy().into_owned(),
-                start,
-                end,
-                offset: trackfile::offset(place, start),
-            });
-            tracks.push(Some(track));
+            for track in read().with_context(|| format!("{}", file.display()))? {
+                let (Some((start, end)), Some(place)) = (track.span(), track.start()) else {
+                    continue;
+                };
+                walks.push(Walk {
+                    name: name.to_string_lossy().into_owned(),
+                    start,
+                    end,
+                    offset: trackfile::offset(place, start),
+                });
+                tracks.push(Some(track));
+            }
         }
         matching::place(photos, &walks, options, |walk| {
             tracks[walk].take().context("a track was asked for twice")

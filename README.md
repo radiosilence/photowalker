@@ -25,7 +25,7 @@ Select the photos, then **Library > Plug-in Extras > Geotag from Strava**, or **
 
 ### The camera's clock
 
-Newer cameras record a time zone with each photo; older ones only what their clock showed, and abroad that may be local time or still home's. photowalker tries all three, uses the one that puts most photos on a walk, and says which it chose. Home is the computer's time zone when you first connected Strava, since a laptop abroad moves to local time by itself; `--home` sets it at a terminal. If none fits, it tries a clock that missed the change to or from summer time. A track file's local time comes from where it was recorded.
+Newer cameras record a time zone with each photo; older ones only what their clock showed, and abroad that may be local time or still home's. photowalker tries all three, uses the one that puts most photos on a walk, and says which it chose. Home is the computer's time zone when you first connected Strava, since a laptop abroad moves to local time by itself; `--home` sets it at a terminal. If none fits, it tries a clock that missed the change to or from summer time. A track file's local time comes from where it was recorded. A file that holds several days counts as several walks.
 
 When another reading would put photos somewhere else it says so; check a photo whose place you remember. **Adjust** sets the clock by hand, and corrects one that runs fast or slow: photograph the watch's face at the start of a walk and you have the difference to the second.
 
@@ -44,7 +44,7 @@ photowalker tag *.JPG --track walk.fit --dry-run      # say where each would go,
 photowalker connect                                   # sign in to Strava; asks for the ID and secret
 ```
 
-Folders are searched all the way down. `--clock`, `--fast` and `--slack` do what **Adjust** does, and `--replace` changes locations photos already have.
+Folders are searched all the way down, except for those that belong to an app, such as a Photos library or Lightroom's previews. `--clock`, `--fast` and `--slack` do what **Adjust** does, and `--replace` changes locations photos already have.
 
 | Kind | Where the location goes |
 |---|---|

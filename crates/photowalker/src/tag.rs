@@ -26,10 +26,9 @@ pub struct Tag {
 
 impl Tag {
     pub fn run(&self) -> Result<()> {
-        let paths = files::find(&self.paths)?;
+        let (paths, mut failures) = files::find(&self.paths);
         let read: Vec<_> = paths.par_iter().map(|path| files::read(path)).collect();
 
-        let mut failures = Vec::new();
         let mut photos = Vec::new();
         let (mut located, mut undated) = (0, 0);
         for (path, taken) in paths.iter().zip(read) {

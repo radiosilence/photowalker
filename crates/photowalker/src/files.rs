@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use jiff::civil::DateTime;
 use photowalker_core::{
     photo::{self, Home, Taken, sidecar},
     track::Place,
@@ -18,40 +19,65 @@ fn home(photo: &Path) -> Option<Home> {
     photo::home(photo.extension()?.to_str()?)
 }
 
-/// The photos named, and those in any folder named or below it. A file named
-/// itself is kept whatever it is, so that one which cannot be tagged is
-/// reported; in a folder it is passed over.
-pub fn find(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    let mut photos = Vec::new();
+/// Folders that macOS shows as one file, whose photos belong to an app that
+/// keeps track of them: Photos' library, Lightroom's previews.
+const PACKAGES: [&str; 9] = [
+    "photoslibrary",
+    "photolibrary",
+    "aplibrary",
+    "lrdata",
+    "lrcat-data",
+    "lrlibrary",
+    "cocatalog",
+    "cosessiondb",
+    "app",
+];
+
+/// The photos named, and those in any folder named or below it, with the
+/// folders that could not be opened. A file named itself is kept whatever it
+/// is, so that one which cannot be tagged is reported; in a folder it is
+/// passed over.
+pub fn find(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
+    let (mut photos, mut failures) = (Vec::new(), Vec::new());
     for path in paths {
         if path.is_dir() {
-            search(path, &mut photos)?;
+            search(path, &mut photos, &mut failures);
         } else {
             photos.push(path.clone());
         }
     }
     photos.sort();
     photos.dedup();
-    Ok(photos)
+    (photos, failures)
 }
 
-fn search(folder: &Path, photos: &mut Vec<PathBuf>) -> Result<()> {
-    let entries = fs::read_dir(folder).with_context(|| format!("{}", folder.display()))?;
-    for entry in entries {
-        let entry = entry?;
-        // Hidden ones include the `._` files macOS leaves on other disks,
-        // which have a photo's name and are not one.
-        if entry.file_name().as_encoded_bytes().starts_with(b".") {
-            continue;
+fn search(folder: &Path, photos: &mut Vec<PathBuf>, failures: &mut Vec<String>) {
+    let mut look = || -> Result<()> {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            // Hidden ones include the `._` files macOS leaves on other disks,
+            // which have a photo's name and are not one.
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                let extension = path.extension().unwrap_or_default();
+                if !PACKAGES
+                    .iter()
+                    .any(|package| extension.eq_ignore_ascii_case(package))
+                {
+                    search(&path, photos, failures);
+                }
+            } else if home(&path).is_some() {
+                photos.push(path);
+            }
         }
-        let (path, kind) = (entry.path(), entry.file_type()?);
-        if kind.is_dir() {
-            search(&path, photos)?;
-        } else if home(&path).is_some() {
-            photos.push(path);
-        }
+        Ok(())
+    };
+    if let Err(error) = look() {
+        failures.push(format!("{}: {error:#}", folder.display()));
     }
-    Ok(())
 }
 
 pub fn read(photo: &Path) -> Result<Taken> {
@@ -60,7 +86,14 @@ pub fn read(photo: &Path) -> Result<Taken> {
     if home == Home::Sidecar
         && let Some(xmp) = sidecar_text(&sidecar_path(photo))?
     {
-        taken.located |= sidecar::mentions_place(xmp.as_bytes());
+        let edited = sidecar::read(&xmp);
+        taken.located |= edited.located;
+        // A time corrected in Lightroom is only here, and the zone the camera
+        // recorded does not go with it.
+        let second = |time: DateTime| time.with().subsec_nanosecond(0).build().ok();
+        if edited.wall.is_some() && edited.wall.and_then(second) != taken.wall {
+            (taken.wall, taken.offset) = (edited.wall, edited.offset);
+        }
     }
     Ok(taken)
 }
@@ -96,10 +129,20 @@ fn sidecar_text(path: &Path) -> Result<Option<String>> {
 }
 
 fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
-    // Through a link to the file itself, which would otherwise be replaced
-    // by a copy.
-    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    let folder = path.parent().context("it is in no folder")?;
+    // Through a link to the file itself, which would otherwise be replaced by
+    // a copy. A link to a disk that is not there must not be taken for a
+    // sidecar that does not exist yet.
+    let path = match fs::canonicalize(path) {
+        Ok(path) => path,
+        Err(error) if path.is_symlink() => {
+            return Err(error).with_context(|| format!("following the link {}", path.display()));
+        }
+        Err(_) => path.to_owned(),
+    };
+    let folder = match path.parent() {
+        Some(folder) if folder != Path::new("") => folder,
+        _ => Path::new("."),
+    };
     let mut draft = tempfile::Builder::new()
         .prefix(".photowalker")
         .tempfile_in(folder)?;
