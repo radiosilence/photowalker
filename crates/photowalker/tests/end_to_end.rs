@@ -1,0 +1,727 @@
+//! The built program, and the plug-in's own Lua running it, against a stand-in
+//! for Strava on a real socket. Lightroom itself is the one part not here:
+//! `lightroom.lua` stands in for its SDK.
+
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    thread,
+};
+
+use mlua::{Lua, Table};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const BINARY: &str = env!("CARGO_BIN_EXE_photowalker");
+
+/// Answers as Strava's documentation shows, and keeps the requests.
+struct Strava {
+    url: String,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl Strava {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let kept = requests.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let kept = kept.clone();
+                thread::spawn(move || serve(stream, &kept));
+            }
+        });
+        Self { url, requests }
+    }
+
+    fn asked(&self, what: &str) -> usize {
+        let requests = self.requests.lock().expect("lock");
+        requests.iter().filter(|r| r.contains(what)).count()
+    }
+}
+
+fn serve(stream: TcpStream, kept: &Mutex<Vec<String>>) {
+    let mut reader = BufReader::new(stream);
+    let (mut head, mut length) = (String::new(), 0);
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().expect("length");
+        }
+        head.push_str(&line);
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).expect("body");
+    let request = head + &String::from_utf8(body).expect("text");
+    let (status, answer) = respond(&request);
+    kept.lock().expect("lock").push(request);
+    let answer = answer.to_string();
+    let _ = write!(
+        reader.into_inner(),
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+        answer.len()
+    );
+}
+
+fn respond(request: &str) -> (&'static str, Value) {
+    let refused = (
+        "401 Unauthorized",
+        json!({"message": "Authorization Error", "errors": []}),
+    );
+    let tokens = json!({
+        "token_type": "Bearer", "access_token": "access-2", "refresh_token": "refresh-2",
+        "expires_at": 4_000_000_000_i64, "expires_in": 21600,
+    });
+    if request.starts_with("POST /oauth/token") {
+        if request.contains("code=good") {
+            let mut answer = tokens;
+            answer["scope"] = json!("read activity:read_all");
+            answer["athlete"] = json!({"id": 1, "firstname": "Bubbles"});
+            return ("200 OK", answer);
+        }
+        if request.contains("code=unticked") {
+            let mut answer = tokens;
+            answer["scope"] = json!("read");
+            return ("200 OK", answer);
+        }
+        if request.contains("refresh_token=refresh-1") {
+            return ("200 OK", tokens);
+        }
+        return (
+            "400 Bad Request",
+            json!({"message": "Bad Request", "errors": []}),
+        );
+    }
+    if request.starts_with("POST /oauth/revoke") {
+        return ("200 OK", Value::Null);
+    }
+    if !request
+        .to_lowercase()
+        .contains("authorization: bearer access-2")
+    {
+        return refused;
+    }
+    if request.starts_with("GET /api/activities/7/streams?") {
+        let minutes: Vec<i64> = (0..=74).collect();
+        let stream = |data: Vec<Value>| json!({"data": data, "series_type": "distance", "original_size": 75, "resolution": "high"});
+        return (
+            "200 OK",
+            json!({
+                "time": stream(minutes.iter().map(|m| json!(m * 60)).collect()),
+                "latlng": stream(minutes.iter().map(|m| json!([30.0 + *m as f64 / 1000.0, 31.0])).collect()),
+                "altitude": stream(minutes.iter().map(|m| json!(20.0 + *m as f64)).collect()),
+            }),
+        );
+    }
+    if request.starts_with("GET /api/athlete/activities?") {
+        if !request.contains("page=1&") {
+            return ("200 OK", json!([]));
+        }
+        let walk = |id: u64, name: &str, latlng: Value| {
+            json!({
+                "id": id, "name": name, "sport_type": "Walk", "elapsed_time": 74 * 60,
+                "start_date": "2026-12-15T07:42:00Z", "start_date_local": "2026-12-15T09:42:00Z",
+                "timezone": "(GMT+02:00) Africa/Cairo", "utc_offset": 7200.0, "start_latlng": latlng,
+            })
+        };
+        return (
+            "200 OK",
+            json!([
+                walk(7, "Morning\tWalk", json!([30.0, 31.0])),
+                walk(8, "Yoga", json!([]))
+            ]),
+        );
+    }
+    (
+        "404 Not Found",
+        json!({"message": "Record Not Found", "errors": []}),
+    )
+}
+
+/// A home directory of its own, so no test sees a real sign-in.
+struct Home(TempDir);
+
+impl Home {
+    fn new() -> Self {
+        Self(TempDir::new().expect("temp"))
+    }
+
+    fn credentials(&self) -> PathBuf {
+        self.0.path().join("photowalker/credentials.json")
+    }
+
+    /// Signed in, with an access token that ran out.
+    fn signed_in() -> Self {
+        let home = Self::new();
+        fs::create_dir(home.0.path().join("photowalker")).expect("directory");
+        let credentials = json!({
+            "app": {"client_id": "12", "client_secret": "hush"},
+            "tokens": {"access": "access-1", "refresh": "refresh-1", "expires_at": 0},
+            "name": "Bubbles",
+        });
+        fs::write(home.credentials(), credentials.to_string()).expect("write");
+        home
+    }
+
+    fn settle(&self, command: &mut Command, strava: &Strava) {
+        command
+            .env("PHOTOWALKER_DIR", self.0.path().join("photowalker"))
+            .env("PHOTOWALKER_STRAVA", &strava.url)
+            .env("NO_PROXY", "127.0.0.1")
+            .env("TZ", "Europe/London");
+    }
+
+    fn start(&self, strava: &Strava, arguments: &[&str], input: &str) -> Child {
+        let mut command = Command::new(BINARY);
+        self.settle(&mut command, strava);
+        let mut child = command
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start");
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(input.as_bytes()).expect("input");
+        child
+    }
+
+    /// Its output, or its error.
+    fn run(&self, strava: &Strava, arguments: &[&str], input: &str) -> Result<String, String> {
+        finish(self.start(strava, arguments, input))
+    }
+}
+
+fn finish(child: Child) -> Result<String, String> {
+    let output = child.wait_with_output().expect("finish");
+    let text = |bytes| String::from_utf8(bytes).expect("text");
+    if output.status.success() {
+        Ok(text(output.stdout))
+    } else {
+        Err(text(output.stderr))
+    }
+}
+
+/// Signs in as a browser would, coming back with `query`.
+fn sign_in(home: &Home, strava: &Strava, query: &str) -> (Result<String, String>, String) {
+    let mut child = home.start(strava, &["connect", "--no-browser"], "12\nhush\n");
+    let mut line = String::new();
+    let mut errors = BufReader::new(child.stderr.take().expect("stderr"));
+    errors.read_line(&mut line).expect("address");
+    let page = url::Url::parse(line.trim().rsplit(' ').next().expect("address")).expect("url");
+    let field = |name: &str| {
+        let (_, value) = page.query_pairs().find(|(key, _)| key == name).expect(name);
+        value.into_owned()
+    };
+    assert_eq!(field("scope"), "activity:read_all");
+    assert_eq!(field("client_id"), "12");
+    let back = url::Url::parse(&field("redirect_uri")).expect("redirect");
+    let visit = |target: String| {
+        let port = back.port().expect("port");
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        write!(stream, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").expect("ask");
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).expect("answer");
+        answer
+    };
+    let _idle = TcpStream::connect(("127.0.0.1", back.port().expect("port"))).expect("connect");
+    assert!(visit("/?state=guess&code=good".into()).contains("404"));
+    let answer = visit(format!("/?state={}&{query}", field("state")));
+    let mut rest = String::new();
+    errors.read_to_string(&mut rest).expect("errors");
+    (finish(child).map_err(|_| rest), answer)
+}
+
+#[test]
+fn signing_in_keeps_the_tokens_where_only_their_owner_can_read_them() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let (result, page) = sign_in(&home, &strava, "code=good&scope=read,activity:read_all");
+    assert_eq!(result.expect("connected"), "Connected as Bubbles\n");
+    assert!(page.contains("200 OK"), "{page}");
+    let mode = fs::metadata(home.credentials())
+        .expect("saved")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(
+        home.run(&strava, &["status"], "").expect("status"),
+        "Connected as Bubbles\n"
+    );
+}
+
+#[test]
+fn a_sign_in_refused_or_without_private_walks_is_not_kept() {
+    let (home, strava) = (Home::new(), Strava::start());
+    for (query, reason) in [
+        ("error=access_denied", "access_denied"),
+        ("code=unticked", "leave that box ticked"),
+        ("code=bad", "check the client ID and secret"),
+    ] {
+        let (result, page) = sign_in(&home, &strava, query);
+        let error = result.expect_err(query);
+        assert!(error.contains(reason) && !error.contains("hush"), "{error}");
+        assert!(page.contains("400 Bad Request"), "{page}");
+        assert!(!home.credentials().exists());
+    }
+}
+
+#[test]
+fn an_expired_token_is_renewed_and_its_replacement_kept() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    let output = home
+        .run(&strava, &["match"], "a\t2026-12-15T09:52:30\nb\t\n")
+        .expect("match");
+    assert!(
+        output.starts_with("place\ta\t30.0105000\t31.0000000\t30.5\n"),
+        "{output}"
+    );
+    assert!(
+        output.contains("say\t1 more had no capture time."),
+        "{output}"
+    );
+    let saved = fs::read_to_string(home.credentials()).expect("saved");
+    assert!(saved.contains("refresh-2") && !saved.contains("refresh-1"));
+    home.run(&strava, &["match"], "a\t2026-12-15T09:52:30\n")
+        .expect("again");
+    assert_eq!(strava.asked("POST /oauth/token"), 1);
+    assert_eq!(
+        strava.asked("/activities/8/"),
+        0,
+        "yoga has no route to read"
+    );
+}
+
+#[test]
+fn disconnecting_revokes_the_token_and_forgets_it() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    home.run(&strava, &["disconnect"], "").expect("disconnect");
+    assert_eq!(strava.asked("token=refresh-2"), 1);
+    assert!(!home.credentials().exists());
+    let error = home.run(&strava, &["match"], "a\t2026-12-15T09:52:30\n");
+    assert!(error.expect_err("signed out").contains("not connected"));
+}
+
+fn source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lightroom/photowalker.lrplugin")
+}
+
+/// Lightroom, with the plug-in installed at a path that needs quoting.
+fn lightroom(home: &Home, strava: &Strava, photos: &str, answers: &str) -> Lua {
+    let plugin = home.0.path().join("Ricky's plug-ins/photowalker.lrplugin");
+    fs::create_dir_all(&plugin).expect("directory");
+    for file in fs::read_dir(source()).expect("plug-in") {
+        let file = file.expect("file");
+        if file.path().extension().is_some_and(|kind| kind == "lua") {
+            fs::copy(file.path(), plugin.join(file.file_name())).expect("copy");
+        }
+    }
+    symlink(BINARY, plugin.join("photowalker")).expect("link");
+    let temp = home.0.path().join("temp");
+    fs::create_dir(&temp).expect("directory");
+
+    let mut shell = Command::new("sh");
+    home.settle(&mut shell, strava);
+    let shell = Mutex::new(shell);
+    let lua = Lua::new();
+    let execute = lua
+        .create_function(move |_, command: String| {
+            let mut shell = shell.lock().expect("lock");
+            let mut run = Command::new(shell.get_program());
+            for (name, value) in shell.get_envs() {
+                run.env(name, value.expect("set"));
+            }
+            shell.current_dir(".");
+            Ok(run.arg("-c").arg(command).status()?.code())
+        })
+        .expect("function");
+    let globals = lua.globals();
+    globals.set("execute", execute).expect("set");
+    globals.set("plugin", plugin.to_str()).expect("set");
+    globals.set("temp", temp.to_str()).expect("set");
+    lua.load(format!("photos, answers = {photos}, {answers}"))
+        .exec()
+        .expect("photos");
+    lua.load(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lightroom.lua"))
+        .exec()
+        .expect("sdk");
+    lua
+}
+
+fn geotag(lua: &Lua, item: &str) -> String {
+    lua.load(format!("dofile(plugin .. '/{item}.lua')"))
+        .exec()
+        .expect("geotag");
+    lua.load("return table.concat(shown, '\\n')")
+        .eval()
+        .expect("shown")
+}
+
+fn latitude(lua: &Lua, photo: usize) -> Option<f64> {
+    let photos: Table = lua.globals().get("photos").expect("photos");
+    let photo: Table = photos.get(photo).expect("photo");
+    let gps: Option<Table> = photo.get("gps").expect("gps");
+    gps.map(|gps| gps.get("latitude").expect("latitude"))
+}
+
+#[test]
+fn the_plug_in_geotags_the_photos_and_leaves_located_ones_alone() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    let photos = "{
+        { dateTimeOriginalISO8601 = '2026-12-15T07:52:00' },
+        { dateTimeOriginalISO8601 = '2026-12-15T08:02:00', gps = { latitude = 1, longitude = 1 } },
+        { dateTimeOriginalISO8601 = '2026-12-15T23:00:00' },
+        {},
+    }";
+    let lua = lightroom(&home, &strava, photos, "{ 'ok' }");
+    let shown = geotag(&lua, "FromStrava");
+    assert_eq!(latitude(&lua, 1), Some(30.01), "{shown}");
+    assert_eq!(latitude(&lua, 2), Some(1.0));
+    assert_eq!(latitude(&lua, 3), None);
+    assert!(
+        shown.contains("1 of 2 photos") && shown.contains("Morning Walk"),
+        "{shown}"
+    );
+    assert!(shown.contains("home's time zone"), "{shown}");
+    assert!(shown.contains("1 already had a location"), "{shown}");
+    let left = fs::read_dir(home.0.path().join("temp"))
+        .expect("temp")
+        .count();
+    assert_eq!(left, 0, "temporary files were left behind");
+}
+
+const GPX: &str = r#"<gpx xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>
+    <trkpt lat="30.00" lon="31.2"><ele>20</ele><time>2026-12-15T07:42:00Z</time></trkpt>
+    <trkpt lat="30.01" lon="31.2"><ele>30</ele><time>2026-12-15T07:43:00Z</time></trkpt>
+    </trkseg></trk></gpx>"#;
+
+/// A TIFF, which is what most raw files are too, that was taken at 09:42:30
+/// by a clock the camera says was `offset` ahead of UTC.
+fn photo(offset: &str) -> Vec<u8> {
+    let entry = |tag: u16, kind: u16, count: u32, value: u32| {
+        [
+            &tag.to_be_bytes()[..],
+            &kind.to_be_bytes(),
+            &count.to_be_bytes(),
+            &value.to_be_bytes(),
+        ]
+        .concat()
+    };
+    let mut file = b"MM\0\x2a\0\0\0\x08\0\x01".to_vec();
+    file.extend(entry(0x8769, 4, 1, 26));
+    file.extend([0, 0, 0, 0, 0, 2]);
+    file.extend(entry(0x9003, 2, 20, 56));
+    file.extend(entry(0x9011, 2, 7, 76));
+    file.extend([0; 4]);
+    file.extend(b"2026:12:15 09:42:30\0");
+    file.extend(offset.as_bytes());
+    file.resize(256, 0);
+    file
+}
+
+fn jpeg(tiff: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(tiff.len() + 8).expect("small");
+    [
+        b"\xff\xd8\xff\xe1",
+        &length.to_be_bytes()[..],
+        b"Exif\0\0",
+        tiff,
+        b"\xff\xda\0\x02picture\xff\xd9",
+    ]
+    .concat()
+}
+
+#[test]
+fn the_plug_in_takes_track_files_and_needs_no_strava() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let track = home.0.path().join("a walk.gpx");
+    fs::write(&track, GPX).expect("track");
+    let photos = "{ { dateTimeOriginalISO8601 = '2026-12-15T09:42:30' } }";
+    let answers = format!("{{ {{ '{}' }}, 'ok' }}", track.display());
+    let lua = lightroom(&home, &strava, photos, &answers);
+    let shown = geotag(&lua, "FromFiles");
+    assert_eq!(latitude(&lua, 1), Some(30.005), "{shown}");
+    assert!(
+        shown.contains("a walk.gpx") && shown.contains("the walk's local time"),
+        "{shown}"
+    );
+    assert_eq!(strava.asked(""), 0);
+}
+
+#[test]
+fn the_plug_in_learns_the_cameras_zone_from_the_photos_file() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let track = home.0.path().join("walk.gpx");
+    fs::write(&track, GPX.replace("T07:", "T14:")).expect("track");
+    let file = home.0.path().join("1.orf");
+    fs::write(&file, photo("-05:00")).expect("photo");
+    let photos = format!(
+        "{{ {{ dateTimeOriginalISO8601 = '2026-12-15T09:42:30', path = '{}' }} }}",
+        file.display()
+    );
+    let answers = format!("{{ {{ '{}' }}, 'ok' }}", track.display());
+    let lua = lightroom(&home, &strava, &photos, &answers);
+    let shown = geotag(&lua, "FromFiles");
+    assert_eq!(latitude(&lua, 1), Some(30.005), "{shown}");
+    assert!(shown.contains("the camera recorded"), "{shown}");
+}
+
+#[test]
+fn tag_writes_into_a_jpeg_and_beside_a_raw_file_and_only_once() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let folder = home.0.path().join("photos");
+    fs::create_dir_all(folder.join("raw")).expect("folder");
+    let path = |name: &str| folder.join(name);
+    let raw = photo("+02:00");
+    fs::write(path("walk.gpx"), GPX).expect("track");
+    fs::write(path("1.JPG"), jpeg(&raw)).expect("jpeg");
+    fs::write(path("raw/2.NEF"), &raw).expect("raw");
+    fs::write(path("raw/._2.NEF"), "not a photo").expect("litter");
+    let (track, photos) = (path("walk.gpx"), folder.clone());
+    let arguments = [
+        "tag",
+        "--track",
+        track.to_str().expect("text"),
+        photos.to_str().expect("text"),
+    ];
+
+    let dry = home
+        .run(&strava, &[&arguments[..], &["-n"]].concat(), "")
+        .expect("dry run");
+    assert!(dry.contains("1.JPG\t30.0050000\t31.2000000"), "{dry}");
+    assert_eq!(
+        fs::read(path("1.JPG")).expect("jpeg"),
+        jpeg(&raw),
+        "a dry run wrote"
+    );
+
+    let output = home.run(&strava, &arguments, "").expect("tag");
+    assert!(output.contains("2 of 2 photos can be placed"), "{output}");
+    let tagged = fs::read(path("1.JPG")).expect("jpeg");
+    assert!(tagged.ends_with(b"picture\xff\xd9"));
+    let taken = photowalker_core::photo::read(std::io::Cursor::new(tagged)).expect("read");
+    assert!(taken.located);
+    assert_eq!(
+        fs::read(path("raw/2.NEF")).expect("raw"),
+        raw,
+        "a raw file was changed"
+    );
+    let sidecar = fs::read_to_string(path("raw/2.xmp")).expect("sidecar");
+    assert!(sidecar.contains("30,0.300000N"), "{sidecar}");
+
+    let again = home.run(&strava, &arguments, "").expect("again");
+    assert!(again.contains("2 already had a location"), "{again}");
+    assert_eq!(
+        fs::read_dir(&folder).expect("folder").count(),
+        3,
+        "a draft was left behind"
+    );
+}
+
+#[test]
+fn tag_reports_a_file_it_cannot_tag_and_does_the_rest() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let path = |name: &str| home.0.path().join(name).to_str().expect("text").to_owned();
+    fs::write(path("walk.gpx"), GPX).expect("track");
+    fs::write(path("1.jpg"), jpeg(&photo("+02:00"))).expect("jpeg");
+    fs::write(path("2.heic"), "").expect("heic");
+    let error = home
+        .run(
+            &strava,
+            &[
+                "tag",
+                &path("1.jpg"),
+                &path("2.heic"),
+                "--track",
+                &path("walk.gpx"),
+            ],
+            "",
+        )
+        .expect_err("one failed");
+    assert!(
+        error.contains("1 failed") && error.contains("2.heic"),
+        "{error}"
+    );
+    let taken = photowalker_core::photo::read(fs::File::open(path("1.jpg")).expect("open"));
+    assert!(taken.expect("read").located);
+}
+
+#[test]
+fn tag_leaves_apps_libraries_alone_and_takes_a_time_corrected_in_a_sidecar() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let folder = home.0.path().join("Pictures");
+    let library = folder.join("Photos Library.photoslibrary");
+    fs::create_dir_all(&library).expect("folder");
+    fs::write(library.join("1.jpg"), jpeg(&photo("+02:00"))).expect("jpeg");
+    // An hour out in the camera, and put right in Lightroom.
+    let mut wrong = photo("+02:00");
+    let hour = wrong
+        .windows(5)
+        .position(|text| text == b"09:42")
+        .expect("time");
+    wrong[hour + 1] = b'8';
+    fs::write(folder.join("2.nef"), wrong).expect("raw");
+    let sidecar = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF
+        xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""
+        xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:DateTimeOriginal="2026-12-15T09:42:30.00"/>
+        </rdf:RDF></x:xmpmeta>"#;
+    fs::write(folder.join("2.xmp"), sidecar).expect("sidecar");
+    let track = home.0.path().join("walk.gpx");
+    fs::write(&track, GPX).expect("track");
+    let arguments = [
+        "tag",
+        folder.to_str().expect("text"),
+        "--track",
+        track.to_str().expect("text"),
+    ];
+    let output = home.run(&strava, &arguments, "").expect("tag");
+    assert!(output.contains("1 of 1 photo can be placed"), "{output}");
+    let named = [
+        "tag",
+        library.to_str().expect("text"),
+        "--track",
+        track.to_str().expect("text"),
+    ];
+    let error = home.run(&strava, &named, "").expect_err("a library");
+    assert!(error.contains("belongs to an app"), "{error}");
+    let written = fs::read_to_string(folder.join("2.xmp")).expect("sidecar");
+    assert!(written.contains("30,0.300000N"), "{written}");
+}
+
+#[test]
+fn tag_takes_a_bare_name_and_never_writes_over_a_link_that_leads_nowhere() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let folder = home.0.path();
+    fs::write(folder.join("walk.gpx"), GPX).expect("track");
+    for name in ["1.nef", "2.nef"] {
+        fs::write(folder.join(name), photo("+02:00")).expect("raw");
+    }
+    std::os::unix::fs::symlink("/nowhere/2.xmp", folder.join("2.xmp")).expect("link");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_photowalker"));
+    command.args(["tag", "1.nef", "2.nef", "--track", "walk.gpx"]);
+    home.settle(&mut command, &strava);
+    let output = command.current_dir(folder).output().expect("run");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        errors.contains("1 failed") && errors.contains("following the link"),
+        "{errors}"
+    );
+    assert!(folder.join("1.xmp").is_file());
+    assert!(folder.join("2.xmp").is_symlink());
+}
+
+#[test]
+fn cancelling_changes_nothing_and_adjusting_tries_again() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    let photos = "{ { dateTimeOriginalISO8601 = '2026-12-15T09:52:00' } }";
+    let answers = "{ 'other', { clock = '+02:00', fast = 120 }, 'cancel' }";
+    let lua = lightroom(&home, &strava, photos, answers);
+    let shown = geotag(&lua, "FromStrava");
+    assert_eq!(latitude(&lua, 1), None);
+    assert!(
+        shown.contains("the walk's local time") && shown.contains("UTC+02"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_location_added_by_hand_during_the_search_is_kept() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    let photos = "{ { dateTimeOriginalISO8601 = '2026-12-15T09:52:00' } }";
+    let answers = "{ function() photos[1].gps = { latitude = 1, longitude = 1 } return 'ok' end }";
+    let lua = lightroom(&home, &strava, photos, answers);
+    geotag(&lua, "FromStrava");
+    assert_eq!(latitude(&lua, 1), Some(1.0));
+}
+
+#[test]
+fn a_correction_is_used_after_the_field_was_once_left_empty() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    let photos = "{ { dateTimeOriginalISO8601 = '2026-12-15T09:52:00' } }";
+    // An empty table changes nothing; `false` stands for an emptied field.
+    let answers = "{ 'other', { fast = false }, 'other', { fast = 120 }, 'cancel' }";
+    let lua = lightroom(&home, &strava, photos, answers);
+    let shown = geotag(&lua, "FromStrava");
+    assert!(shown.contains("120 s fast"), "{shown}");
+}
+
+#[test]
+fn home_is_where_strava_was_first_connected_or_what_is_said() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    let mut saved: Value =
+        serde_json::from_slice(&fs::read(home.credentials()).expect("read")).expect("json");
+    saved["home"] = "America/New_York".into();
+    fs::write(home.credentials(), saved.to_string()).expect("write");
+    // 07:52 UTC, by a clock left in New York.
+    let photo = "a\t2026-12-15T02:52:00\n";
+    let output = home.run(&strava, &["match"], photo).expect("match");
+    assert!(
+        output.contains("place\ta") && output.contains("home's time zone"),
+        "{output}"
+    );
+    let told = ["match", "--home", "Asia/Tokyo"];
+    let output = home
+        .run(&strava, &told, "a\t2026-12-15T16:52:00\n")
+        .expect("match");
+    assert!(output.contains("place\ta"), "{output}");
+}
+
+#[test]
+fn a_damaged_sign_in_is_still_deleted() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    fs::write(home.credentials(), "{\"app\": {\"client_secret\"").expect("damage");
+    let error = home.run(&strava, &["disconnect"], "").expect_err("damaged");
+    assert!(error.contains("remove it at strava.com"), "{error}");
+    assert!(!home.credentials().exists());
+}
+
+#[test]
+fn the_plug_in_passes_on_why_it_failed() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let photos = "{ { dateTimeOriginalISO8601 = '2026-12-15T09:52:00' } }";
+    let lua = lightroom(&home, &strava, photos, "{}");
+    assert!(geotag(&lua, "FromStrava").contains("Plug-in Manager"));
+    let status: String = lua
+        .load("return press('Connect', { clientId = '12', clientSecret = '' })")
+        .eval()
+        .expect("press");
+    assert_eq!(status, "Not connected");
+    let shown: String = lua.load("return shown[#shown]").eval().expect("shown");
+    assert_eq!(shown, "the client secret is missing");
+}
+
+#[test]
+fn the_panel_disconnects() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    let lua = lightroom(&home, &strava, "{}", "{}");
+    let status: String = lua
+        .load("return press('Disconnect', {})")
+        .eval()
+        .expect("press");
+    assert_eq!(status, "Not connected");
+    assert!(!home.credentials().exists());
+}
+
+#[test]
+fn the_plug_in_and_the_program_are_one_version() {
+    let lua = Lua::new();
+    let info = source().join("Info.lua");
+    let info: Table = lua.load(info).eval().expect("Info.lua");
+    let version: Table = info.get("VERSION").expect("VERSION");
+    let part = |name: &str| version.get::<u32>(name).expect("part");
+    assert_eq!(
+        format!("{}.{}.{}", part("major"), part("minor"), part("revision")),
+        env!("CARGO_PKG_VERSION")
+    );
+}

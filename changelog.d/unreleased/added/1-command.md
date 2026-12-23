@@ -1,0 +1,1 @@
+- **`photowalker tag` geotags photo files without Lightroom.** Give it photos or folders: a JPEG, DNG or TIFF has its location written into it, and any other raw file gets it in the XMP sidecar, beside any edits already there.

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Move the plug-in's version with the program's, for `mise run release`"
+#MISE hide=true
+#USAGE arg "<version>"
+#USAGE arg "<current>"
+set -euo pipefail
+version=${usage_version:-${1:?the new version}}
+IFS=. read -r major minor revision <<< "$version"
+info=lightroom/photowalker.lrplugin/Info.lua
+sed -i.bak "s/VERSION = {.*}/VERSION = { major = $major, minor = $minor, revision = $revision }/" "$info"
+rm -f "$info.bak"
+grep -q "	VERSION = { major = $major, minor = $minor, revision = $revision" "$info"

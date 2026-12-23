@@ -1,0 +1,129 @@
+//! Where walks come from: track files when any are named, and Strava when not.
+//! Both front ends, the terminal and the plug-in, place photos through here.
+
+use std::{fs, path::PathBuf};
+
+use anyhow::{Context, Result, bail};
+use clap::Args;
+use jiff::tz::TimeZone;
+use photowalker_core::{
+    clock::{Clock, UnknownClock},
+    matching::{self, Options, Outcome, Photo, Walk},
+    trackfile,
+};
+
+use crate::{credentials::Credentials, strava::Strava};
+
+/// How many walks may fail to download before the rest are not asked for.
+const PATIENCE: usize = 3;
+
+/// What both commands that place photos can be told.
+#[derive(Args)]
+pub struct Matching {
+    /// A GPX, TCX or FIT file to use instead of Strava; can be repeated
+    #[arg(long = "track", value_name = "FILE")]
+    tracks: Vec<PathBuf>,
+    /// The camera's clock: auto, camera (the time zone each photo records),
+    /// walk (the walk's local time), home (home's time zone) or an offset such
+    /// as +02:00
+    #[arg(long, default_value = "auto", allow_hyphen_values = true, value_parser = clock)]
+    clock: Setting,
+    /// How many seconds fast the camera's clock ran; negative for slow
+    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+    fast: i32,
+    /// Home's time zone, such as Europe/London [default: this computer's when
+    /// Strava was first connected, or else now]
+    #[arg(long, value_name = "ZONE", value_parser = zone)]
+    home: Option<TimeZone>,
+    /// How many seconds from a recorded point a photo may be
+    #[arg(long, default_value_t = 300)]
+    slack: u32,
+}
+
+/// None is auto. Named, because clap would read an `Option` as a flag that
+/// may be left out.
+#[derive(Clone, Copy)]
+struct Setting(Option<Clock>);
+
+fn clock(text: &str) -> Result<Setting, UnknownClock> {
+    Clock::parse(text).map(Setting)
+}
+
+fn zone(name: &str) -> Result<TimeZone, jiff::Error> {
+    TimeZone::get(name)
+}
+
+/// A sign-in that cannot be read is no reason to fail when files are used.
+fn saved_home() -> Option<TimeZone> {
+    TimeZone::get(&Credentials::load().ok()??.home?).ok()
+}
+
+impl Matching {
+    pub fn place(&self, photos: &[Photo]) -> Result<Outcome> {
+        let options = Options {
+            clock: self.clock.0,
+            fast_ms: i64::from(self.fast) * 1000,
+            slack_ms: i64::from(self.slack) * 1000,
+            home: self
+                .home
+                .clone()
+                .or_else(saved_home)
+                .unwrap_or_else(TimeZone::system),
+        };
+        if self.tracks.is_empty() {
+            on_strava(photos, &options)
+        } else {
+            self.in_files(photos, &options)
+        }
+    }
+
+    fn in_files(&self, photos: &[Photo], options: &Options) -> Result<Outcome> {
+        let mut walks = Vec::new();
+        let mut tracks = Vec::new();
+        for file in &self.tracks {
+            let read = || -> Result<_> { Ok(trackfile::read(&fs::read(file)?)?) };
+            let name = file.file_name().unwrap_or(file.as_os_str());
+            for track in read().with_context(|| format!("{}", file.display()))? {
+                let (Some((start, end)), Some(place)) = (track.span(), track.start()) else {
+                    continue;
+                };
+                walks.push(Walk {
+                    name: name.to_string_lossy().into_owned(),
+                    start,
+                    end,
+                    offset: trackfile::offset(place, start),
+                });
+                tracks.push(Some(track));
+            }
+        }
+        matching::place(photos, &walks, options, |walk| {
+            tracks[walk].take().context("a track was asked for twice")
+        })
+    }
+}
+
+fn on_strava(photos: &[Photo], options: &Options) -> Result<Outcome> {
+    let mut credentials = Credentials::required()?;
+    let strava = Strava::new()?;
+    let (ids, walks): (Vec<_>, Vec<_>) = match options.window(photos) {
+        Some((after, before)) => {
+            strava.renew(&mut credentials)?;
+            strava
+                .walks(&credentials, after, before)?
+                .into_iter()
+                .unzip()
+        }
+        None => Default::default(),
+    };
+    let mut failures = 0;
+    matching::place(photos, &walks, options, |walk| {
+        // Each walk is a request, and Strava allows a hundred a quarter of an
+        // hour. Once it has stopped answering, asking on only uses up more.
+        if failures >= PATIENCE {
+            bail!("Strava stopped answering");
+        }
+        let track = strava.track(&credentials, ids[walk], walks[walk].start);
+        failures += usize::from(track.is_err());
+        track
+    })
+}

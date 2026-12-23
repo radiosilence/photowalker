@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#MISE description="Put the plug-in together in target/plugin, with this machine's build of the program"
+# PHOTOWALKER_BINARY names a program built elsewhere, as CI's universal one is.
+set -euo pipefail
+binary=${PHOTOWALKER_BINARY:-}
+if [ -z "$binary" ]; then
+  cargo build --release --locked -p photowalker
+  binary=target/release/photowalker
+fi
+out=target/plugin/photowalker.lrplugin
+rm -rf "$out"
+mkdir -p "$out"
+cp lightroom/photowalker.lrplugin/*.lua LICENSE "$out/"
+install -m 755 "$binary" "$out/photowalker"
+echo "$out"
