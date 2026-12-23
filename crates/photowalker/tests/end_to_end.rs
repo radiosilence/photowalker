@@ -587,6 +587,14 @@ fn tag_leaves_apps_libraries_alone_and_takes_a_time_corrected_in_a_sidecar() {
     ];
     let output = home.run(&strava, &arguments, "").expect("tag");
     assert!(output.contains("1 of 1 photo can be placed"), "{output}");
+    let named = [
+        "tag",
+        library.to_str().expect("text"),
+        "--track",
+        track.to_str().expect("text"),
+    ];
+    let error = home.run(&strava, &named, "").expect_err("a library");
+    assert!(error.contains("belongs to an app"), "{error}");
     let written = fs::read_to_string(folder.join("2.xmp")).expect("sidecar");
     assert!(written.contains("30,0.300000N"), "{written}");
 }

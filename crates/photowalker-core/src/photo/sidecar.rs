@@ -12,13 +12,9 @@ use crate::{clock, track::Place};
 const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 
-const PLACE: [&str; 5] = [
-    "GPSVersionID",
-    "GPSLatitude",
-    "GPSLongitude",
-    "GPSAltitude",
-    "GPSAltitudeRef",
-];
+/// Which way the camera faced, and by which north: all that a new place leaves
+/// true. The rest, such as the map datum, tells of how the old one was found.
+const FACING: &str = "GPSImgDirection";
 
 const EMPTY: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -39,19 +35,18 @@ pub fn has_place(xmp: &[u8]) -> bool {
 
 /// What a sidecar says of when and where its photo was taken. Lightroom keeps
 /// a corrected capture time here, since it does not write to a raw file.
+///
+/// A zone after the time may be the computer's, so it is not passed on, and a
+/// time without seconds says less than the photo does.
 pub fn read(xmp: &str) -> Taken {
     let Ok(document) = Document::parse(xmp) else {
         return Taken::default();
     };
-    let time = property(&document, "DateTimeOriginal");
-    let zone = time.as_deref().and_then(|time| {
-        let after = "2026-01-01T".len();
-        let sign = time.get(after..)?.find(['+', '-'])?;
-        clock::offset(&time[after + sign..])
-    });
     Taken {
-        wall: time.as_deref().and_then(clock::wall),
-        offset: zone,
+        wall: property(&document, "DateTimeOriginal")
+            .filter(|time| time.len() >= "2026-01-01T00:00:00".len())
+            .and_then(|time| clock::wall(&time)),
+        offset: None,
         located: has_place(xmp.as_bytes()),
     }
 }
@@ -84,10 +79,13 @@ fn property(document: &Document, name: &str) -> Option<String> {
 pub fn with_place(xmp: Option<&str>, place: Place) -> Result<String, Error> {
     let xmp = xmp.unwrap_or(EMPTY);
     let document = Document::parse(xmp).map_err(|_| Error::Sidecar)?;
-    let rdf = document
+    let mut blocks = document
         .descendants()
-        .find(|node| node.has_tag_name((RDF, "RDF")))
-        .ok_or(Error::Sidecar)?;
+        .filter(|node| node.has_tag_name((RDF, "RDF")));
+    // XMP has one. With two there is no telling which a reader goes by.
+    let (Some(rdf), None) = (blocks.next(), blocks.next()) else {
+        return Err(Error::Sidecar);
+    };
     let end = xmp[rdf.range()].rfind("</").ok_or(Error::Sidecar)? + rdf.range().start;
 
     let mut out = xmp.to_owned();
@@ -103,8 +101,9 @@ pub fn with_place(xmp: Option<&str>, place: Place) -> Result<String, Error> {
 
 /// Where a description's place is, as attributes and as elements.
 fn places<'a>(node: Node<'a, '_>) -> Vec<Range<usize>> {
-    let ours =
-        |namespace: Option<&str>, name: &str| namespace == Some(EXIF) && PLACE.contains(&name);
+    let ours = |namespace: Option<&str>, name: &str| {
+        namespace == Some(EXIF) && name.starts_with("GPS") && !name.starts_with(FACING)
+    };
     let attributes = node
         .attributes()
         .filter(|attribute| ours(attribute.namespace(), attribute.name()))
@@ -219,18 +218,30 @@ mod tests {
             <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
             <rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/"
               xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
-              exif:GPSImgDirection="90/1" exif:DateTimeOriginal="2026-12-15T10:52:30.12+02:00">
+              exif:GPSImgDirection="90/1" exif:GPSMapDatum="TOKYO" exif:DateTimeOriginal="2026-12-15T10:52:30.12+02:00">
             <Iptc4xmpExt:LocationShown><rdf:Bag><rdf:li><rdf:Description
               Iptc4xmpExt:City="Giza" exif:GPSLatitude="29,58.75N"/></rdf:li></rdf:Bag></Iptc4xmpExt:LocationShown>
             </rdf:Description></rdf:RDF></x:xmpmeta>"#;
         let taken = read(listed);
         assert!(!taken.located);
-        assert_eq!(taken.offset.map(jiff::tz::Offset::seconds), Some(7200));
+        assert_eq!(taken.offset, None);
         assert_eq!(taken.wall, "2026-12-15T10:52:30.12".parse().ok());
         let xmp = with_place(Some(listed), HERE).expect("sidecar");
         assert_eq!(values(&xmp, "GPSLatitude"), ["29,58.75N", "33,30.000000S"]);
         assert_eq!(values(&xmp, "GPSImgDirection"), ["90/1"]);
+        assert!(values(&xmp, "GPSMapDatum").is_empty());
         assert!(read(&xmp).located);
+    }
+
+    #[test]
+    fn a_time_less_exact_than_the_photos_is_not_taken() {
+        for time in ["2026-12-15", "2026-12-15T09:42"] {
+            let xmp = EDITED.replace(
+                "crs:Exposure2012",
+                &format!("exif:DateTimeOriginal=\"{time}\" crs:Exposure2012"),
+            );
+            assert_eq!(read(&xmp).wall, None);
+        }
     }
 
     #[test]
@@ -240,6 +251,7 @@ mod tests {
             "<a/>",
             "not xml",
             "<a",
+            r#"<a xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:RDF></r:RDF><r:RDF></r:RDF></a>"#,
             r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>"#,
         ] {
             assert!(

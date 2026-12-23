@@ -286,6 +286,24 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_or_empty_place_does_not_hide_the_time() {
+        let tagged = tiff::with_place(&tiff_file(false), PLACE).expect("place");
+        let at = |entry: [u8; 4]| {
+            let found = tagged[256..].windows(4).position(|bytes| bytes == entry);
+            found.expect("entry") + 256
+        };
+        let mut astray = tagged.clone();
+        astray[at([0x25, 0x88, 4, 0]) + 8..][..4].copy_from_slice(&[0xff; 4]);
+        let mut empty = tagged.clone();
+        empty[at([2, 0, 5, 0]) + 4..][..8].copy_from_slice(&[0; 8]);
+        for file in [astray, empty] {
+            let taken = read(Cursor::new(file)).expect("read");
+            assert_eq!(taken.wall, "2026-12-15T09:52:30".parse().ok());
+            assert!(!taken.located);
+        }
+    }
+
+    #[test]
     fn a_file_cut_short_is_refused_and_never_panics() {
         for file in [tiff_file(false), jpeg_file(), cr3_file(true)] {
             for end in 0..file.len() {

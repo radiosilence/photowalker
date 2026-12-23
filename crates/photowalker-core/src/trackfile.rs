@@ -35,7 +35,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Track>, Error> {
     } else {
         xml(std::str::from_utf8(bytes).map_err(|_| Error::Unknown)?)?
     };
-    let walks: Vec<_> = recordings
+    let walks: Vec<_> = join(recordings)
         .into_iter()
         .flat_map(|points| Track::new(points).split())
         .collect();
@@ -56,18 +56,39 @@ pub fn offset(place: Place, at: i64) -> Offset {
 
 type Points = Vec<(i64, Place)>;
 
-/// The points of each recording, which may overlap when a file holds two
-/// people's.
+/// Recordings that follow one another as one, so that a pause between two is
+/// treated as it would be within one. Those that overlap, as two people's do,
+/// stay apart.
+fn join(mut recordings: Vec<Points>) -> Vec<Points> {
+    for points in &mut recordings {
+        points.sort_by_key(|(at, _)| *at);
+    }
+    recordings.retain(|points| !points.is_empty());
+    recordings.sort_by_key(|points| points[0].0);
+    let mut joined: Vec<Points> = Vec::new();
+    for points in recordings {
+        match joined.last_mut() {
+            Some(last) if last.last().is_some_and(|(end, _)| *end <= points[0].0) => {
+                last.extend(points);
+            }
+            _ => joined.push(points),
+        }
+    }
+    joined
+}
+
+/// The points of each recording.
 fn xml(text: &str) -> Result<Vec<Points>, Error> {
     let document = Document::parse(text)?;
-    let (recording, point): (_, fn(Node) -> _) = match document.root_element().tag_name().name() {
-        "gpx" => ("trk", gpx),
-        "TrainingCenterDatabase" => ("Activity", tcx),
+    let (recordings, point): (&[_], fn(Node) -> _) = match document.root_element().tag_name().name()
+    {
+        "gpx" => (&["trk"], gpx),
+        "TrainingCenterDatabase" => (&["Activity", "Course"], tcx),
         _ => return Err(Error::Unknown),
     };
     Ok(document
         .descendants()
-        .filter(|node| node.tag_name().name() == recording)
+        .filter(|node| recordings.contains(&node.tag_name().name()))
         .map(|node| node.descendants().filter_map(point).collect())
         .collect())
 }
@@ -172,20 +193,44 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_several_days_is_several_walks_and_an_altitude_is_a_number() {
-        let point = |time| {
-            format!(r#"<trkpt lat="30" lon="31"><ele>NaN</ele><time>{time}Z</time></trkpt>"#)
+    fn days_and_people_are_kept_apart_and_a_pause_is_not() {
+        let trk = |times: &[&str]| {
+            let points: String = times
+                .iter()
+                .map(|time| format!(r#"<trkpt lat="30" lon="31"><ele>NaN</ele><time>2026-12-{time}:00Z</time></trkpt>"#))
+                .collect();
+            format!("<trk>{points}</trk>")
         };
-        let [a, b, c] = [
-            "2026-12-15T07:00:00",
-            "2026-12-16T07:00:00",
-            "2026-12-15T07:00:00",
-        ]
-        .map(point);
-        let walks =
-            read(format!("<gpx><trk>{a}{b}</trk><trk>{c}</trk></gpx>").as_bytes()).expect("walks");
-        assert_eq!(walks.len(), 3);
-        assert_eq!(walks[0].start().expect("a point").altitude, None);
+        let walks = |trks: &[String]| {
+            read(format!("<gpx>{}</gpx>", trks.concat()).as_bytes()).expect("walks")
+        };
+        assert_eq!(walks(&[trk(&["15T07:00", "16T07:00"])]).len(), 2);
+        assert_eq!(
+            walks(&[
+                trk(&["15T07:00", "15T07:30"]),
+                trk(&["15T07:10", "15T07:40"])
+            ])
+            .len(),
+            2
+        );
+        // Two tracks, with forty minutes in one place between them.
+        let cafe = walks(&[
+            trk(&["15T07:40", "15T07:41"]),
+            trk(&["15T06:59", "15T07:00"]),
+        ]);
+        assert_eq!(cafe.len(), 1);
+        let (start, _) = cafe[0].span().expect("points");
+        let (place, away) = cafe[0].at(start + 20 * 60_000, 0).expect("the cafe");
+        assert_eq!((away, place.altitude), (0, None));
+    }
+
+    #[test]
+    fn a_tcx_course_is_read() {
+        let tcx = "<TrainingCenterDatabase><Courses><Course><Track><Trackpoint>
+            <Time>2026-12-15T07:42:01Z</Time><Position><LatitudeDegrees>30.05</LatitudeDegrees>
+            <LongitudeDegrees>31.25</LongitudeDegrees></Position></Trackpoint></Track></Course></Courses>
+            </TrainingCenterDatabase>";
+        assert_eq!(only(tcx.as_bytes()).1.latitude, 30.05);
     }
 
     #[test]

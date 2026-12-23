@@ -21,8 +21,10 @@ fn home(photo: &Path) -> Option<Home> {
 
 /// Folders that macOS shows as one file, whose photos belong to an app that
 /// keeps track of them: Photos' library, Lightroom's previews.
-const PACKAGES: [&str; 9] = [
+const PACKAGES: [&str; 11] = [
     "photoslibrary",
+    "migratedphotolibrary",
+    "migratedaplibrary",
     "photolibrary",
     "aplibrary",
     "lrdata",
@@ -33,6 +35,13 @@ const PACKAGES: [&str; 9] = [
     "app",
 ];
 
+fn is_package(folder: &Path) -> bool {
+    let extension = folder.extension().unwrap_or_default();
+    PACKAGES
+        .iter()
+        .any(|package| extension.eq_ignore_ascii_case(package))
+}
+
 /// The photos named, and those in any folder named or below it, with the
 /// folders that could not be opened. A file named itself is kept whatever it
 /// is, so that one which cannot be tagged is reported; in a folder it is
@@ -40,7 +49,13 @@ const PACKAGES: [&str; 9] = [
 pub fn find(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
     let (mut photos, mut failures) = (Vec::new(), Vec::new());
     for path in paths {
-        if path.is_dir() {
+        // `Pictures/*` names one without meaning to.
+        if path.is_dir() && is_package(path) {
+            failures.push(format!(
+                "{}: it belongs to an app, so nothing in it is changed",
+                path.display()
+            ));
+        } else if path.is_dir() {
             search(path, &mut photos, &mut failures);
         } else {
             photos.push(path.clone());
@@ -62,11 +77,7 @@ fn search(folder: &Path, photos: &mut Vec<PathBuf>, failures: &mut Vec<String>) 
             }
             let path = entry.path();
             if entry.file_type()?.is_dir() {
-                let extension = path.extension().unwrap_or_default();
-                if !PACKAGES
-                    .iter()
-                    .any(|package| extension.eq_ignore_ascii_case(package))
-                {
+                if !is_package(&path) {
                     search(&path, photos, failures);
                 }
             } else if home(&path).is_some() {
@@ -89,10 +100,10 @@ pub fn read(photo: &Path) -> Result<Taken> {
         let edited = sidecar::read(&xmp);
         taken.located |= edited.located;
         // A time corrected in Lightroom is only here, and the zone the camera
-        // recorded does not go with it.
+        // recorded no longer goes with it.
         let second = |time: DateTime| time.with().subsec_nanosecond(0).build().ok();
         if edited.wall.is_some() && edited.wall.and_then(second) != taken.wall {
-            (taken.wall, taken.offset) = (edited.wall, edited.offset);
+            (taken.wall, taken.offset) = (edited.wall, None);
         }
     }
     Ok(taken)

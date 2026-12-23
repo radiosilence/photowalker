@@ -10,9 +10,9 @@ use crate::track::Place;
 
 const GPS: u16 = 0x8825;
 const XMP: u16 = 700;
-/// The GPS tags up to this are the place; those after say how it was found,
-/// when, and which way the camera faced.
-const LAST_OF_PLACE: u16 = 6;
+/// Which way the camera faced, and by which north: all that a new place leaves
+/// true. The rest, such as the map datum, tells of how the old one was found.
+const FACING: [u16; 2] = [16, 17];
 pub const ENTRY: usize = 12;
 
 const BYTE: u16 = 1;
@@ -106,7 +106,7 @@ pub fn with_place(file: &[u8], place: Place) -> Result<Vec<u8>, Error> {
         .and_then(|entry| directory(order, file, order.read_four(entry, 8)?))
         .map(|(old, _)| {
             old.into_iter()
-                .filter(|entry| tag(entry) > LAST_OF_PLACE)
+                .filter(|entry| FACING.contains(&tag(entry)))
                 .collect()
         })
         .unwrap_or_default();

@@ -78,16 +78,19 @@ fn tiff(photo: &mut (impl Read + Seek), base: u64) -> Result<Taken, Error> {
     let block = Block::open(photo, base)?;
     let first = block.first(photo)?;
     let exif = block.below(photo, &first, EXIF_DIRECTORY)?;
-    let gps = block.below(photo, &first, GPS_DIRECTORY)?;
+    // Only the time is needed, so a broken GPS directory is as good as none.
+    let gps = block
+        .below(photo, &first, GPS_DIRECTORY)
+        .unwrap_or_default();
     // Some old raws keep the time in the first directory.
-    let (mut wall, mut offset) = block.time(photo, &exif)?;
+    let (mut wall, mut offset) = block.time(photo, &exif);
     if wall.is_none() {
-        (wall, offset) = block.time(photo, &first)?;
+        (wall, offset) = block.time(photo, &first);
     }
     Ok(Taken {
         wall,
         offset,
-        located: block.located(photo, &gps)?,
+        located: block.located(photo, &gps),
     })
 }
 
@@ -103,12 +106,12 @@ fn cr3(photo: &mut (impl Read + Seek)) -> Result<Taken, Error> {
     if let Some((base, _)) = find(photo, canon.0 + 16, canon.1, *b"CMT2")? {
         let block = Block::open(photo, base)?;
         let exif = block.first(photo)?;
-        (taken.wall, taken.offset) = block.time(photo, &exif)?;
+        (taken.wall, taken.offset) = block.time(photo, &exif);
     }
     if let Some((base, _)) = find(photo, canon.0 + 16, canon.1, *b"CMT4")? {
         let block = Block::open(photo, base)?;
         let gps = block.first(photo)?;
-        taken.located = block.located(photo, &gps)?;
+        taken.located = block.located(photo, &gps);
     }
     Ok(taken)
 }
@@ -213,56 +216,59 @@ impl Block {
         }
     }
 
+    /// None also when the entry points outside the file.
     fn text(
         &self,
         photo: &mut (impl Read + Seek),
         directory: &[Entry],
         tag: u16,
-    ) -> Result<Option<String>, Error> {
-        let Some(entry) = self.entry(directory, tag) else {
-            return Ok(None);
-        };
+    ) -> Option<String> {
+        let entry = self.entry(directory, tag)?;
         // The longest wanted is a date and time.
-        let length = self.number(entry, 4).min(20) as usize;
-        let bytes = if length <= 4 {
-            entry[8..8 + length].to_vec()
+        let length = self.number(entry, 4).min(20);
+        let mut bytes = Vec::new();
+        if length <= 4 {
+            bytes.extend(&entry[8..8 + length as usize]);
         } else {
-            let bytes: [u8; 20] = {
-                let mut bytes = [0; 20];
-                photo.seek(SeekFrom::Start(
-                    self.base + u64::from(self.number(entry, 8)),
-                ))?;
-                photo.read_exact(&mut bytes[..length])?;
-                bytes
-            };
-            bytes[..length].to_vec()
-        };
+            let start = self.base + u64::from(self.number(entry, 8));
+            photo.seek(SeekFrom::Start(start)).ok()?;
+            photo
+                .by_ref()
+                .take(length.into())
+                .read_to_end(&mut bytes)
+                .ok()?;
+        }
         let text = String::from_utf8_lossy(&bytes);
-        Ok(Some(text.trim_matches(['\0', ' ']).to_owned()))
+        let text = text.trim_matches(['\0', ' ']);
+        (!text.is_empty()).then(|| text.to_owned())
     }
 
     fn time(
         &self,
         photo: &mut (impl Read + Seek),
         directory: &[Entry],
-    ) -> Result<(Option<DateTime>, Option<Offset>), Error> {
+    ) -> (Option<DateTime>, Option<Offset>) {
         let wall = self
-            .text(photo, directory, TAKEN)?
+            .text(photo, directory, TAKEN)
             .and_then(|text| DateTime::strptime("%Y:%m:%d %H:%M:%S", text).ok());
-        let mut zone = self.text(photo, directory, ZONE_TAKEN)?;
-        if zone.as_deref().is_none_or(str::is_empty) {
-            zone = self.text(photo, directory, ZONE)?;
-        }
-        Ok((wall, zone.and_then(|zone| crate::clock::offset(&zone))))
+        let zone = self
+            .text(photo, directory, ZONE_TAKEN)
+            .or_else(|| self.text(photo, directory, ZONE));
+        (wall, zone.and_then(|zone| crate::clock::offset(&zone)))
     }
 
     /// Whether a GPS directory holds a place. A camera with no fix can write
-    /// one that is empty, or a latitude of nothing over nothing.
-    fn located(&self, photo: &mut (impl Read + Seek), gps: &[Entry]) -> Result<bool, Error> {
+    /// one that is empty, or a latitude of no numbers, or of nothing over
+    /// nothing.
+    fn located(&self, photo: &mut (impl Read + Seek), gps: &[Entry]) -> bool {
         let Some(entry) = self.entry(gps, LATITUDE) else {
-            return Ok(false);
+            return false;
         };
-        let degrees: [u8; 8] = take(photo, self.base + u64::from(self.number(entry, 8)))?;
-        Ok(self.number(&degrees, 4) != 0)
+        let start = self.number(entry, 8);
+        if self.number(entry, 4) != 3 || start == 0 {
+            return false;
+        }
+        take::<8>(photo, self.base + u64::from(start))
+            .is_ok_and(|degrees| self.number(&degrees, 4) != 0)
     }
 }
