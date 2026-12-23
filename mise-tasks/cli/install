@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Build the photowalker command and install it in Cargo's bin directory"
+set -euo pipefail
+cargo install --locked --path crates/photowalker

@@ -56,6 +56,7 @@ local modules = {
 		attachErrorDialogToFunctionContext = function() end,
 		confirm = function(title, text) return answer("question", title, text) end,
 		message = function(title, text) shown[#shown + 1] = text end,
+		runOpenPanel = function() return answer("panel", "open", "open") end,
 		-- An answer here is what the person changed.
 		presentModalDialog = function(dialog)
 			for key, value in pairs(answer("dialog", dialog.title, dialog.title)) do

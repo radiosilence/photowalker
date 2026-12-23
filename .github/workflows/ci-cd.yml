@@ -127,7 +127,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - run: cargo build --release --locked -p photowalker --target aarch64-apple-darwin --target x86_64-apple-darwin
       - run: lipo -create -output target/photowalker target/{aarch64,x86_64}-apple-darwin/release/photowalker
       - if: needs.version.outputs.release == 'true'
         uses: radiosilence/blit-workflows/macos-notarise@c8a650dfa5a0fbe012c61eab28f615c1983aee18
@@ -145,10 +145,13 @@ jobs:
           mise run plugin:package
           target/plugin/photowalker.lrplugin/photowalker --version
           ditto -c -k --keepParent target/plugin/photowalker.lrplugin photowalker.lrplugin.zip
+          tar -czf photowalker-macos.tar.gz -C target photowalker
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: plugin
-          path: photowalker.lrplugin.zip
+          path: |
+            photowalker.lrplugin.zip
+            photowalker-macos.tar.gz
           retention-days: 30
 
   # The only required status, so jobs can change without touching the ruleset.
@@ -201,4 +204,6 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: v${{ env.VERSION }}
           body_path: ${{ runner.temp }}/notes.md
-          files: photowalker.lrplugin.zip
+          files: |
+            photowalker.lrplugin.zip
+            photowalker-macos.tar.gz

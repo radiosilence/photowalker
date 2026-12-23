@@ -48,6 +48,7 @@ impl Place {
 }
 
 /// A walk's points, in time order. Times are Unix milliseconds.
+#[derive(Debug)]
 pub struct Track(Vec<(i64, Place)>);
 
 impl Track {
@@ -57,6 +58,16 @@ impl Track {
         });
         points.sort_by_key(|(at, _)| *at);
         Self(points)
+    }
+
+    /// When the first and last points were.
+    pub fn span(&self) -> Option<(i64, i64)> {
+        Some((self.0.first()?.0, self.0.last()?.0))
+    }
+
+    /// Where it began.
+    pub fn start(&self) -> Option<Place> {
+        self.0.first().map(|(_, place)| *place)
     }
 
     /// Where the walker was at `at`, and how many milliseconds away the

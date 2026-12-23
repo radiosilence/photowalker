@@ -313,12 +313,15 @@ fn disconnecting_revokes_the_token_and_forgets_it() {
     assert!(error.expect_err("signed out").contains("not connected"));
 }
 
+fn source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lightroom/photowalker.lrplugin")
+}
+
 /// Lightroom, with the plug-in installed at a path that needs quoting.
 fn lightroom(home: &Home, strava: &Strava, photos: &str, answers: &str) -> Lua {
     let plugin = home.0.path().join("Ricky's plug-ins/photowalker.lrplugin");
     fs::create_dir_all(&plugin).expect("directory");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for file in fs::read_dir(source.join("plugin/photowalker.lrplugin")).expect("plug-in") {
+    for file in fs::read_dir(source()).expect("plug-in") {
         let file = file.expect("file");
         if file.path().extension().is_some_and(|kind| kind == "lua") {
             fs::copy(file.path(), plugin.join(file.file_name())).expect("copy");
@@ -350,14 +353,14 @@ fn lightroom(home: &Home, strava: &Strava, photos: &str, answers: &str) -> Lua {
     lua.load(format!("photos, answers = {photos}, {answers}"))
         .exec()
         .expect("photos");
-    lua.load(source.join("tests/lightroom.lua"))
+    lua.load(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lightroom.lua"))
         .exec()
         .expect("sdk");
     lua
 }
 
-fn geotag(lua: &Lua) -> String {
-    lua.load("dofile(plugin .. '/Geotag.lua')")
+fn geotag(lua: &Lua, item: &str) -> String {
+    lua.load(format!("dofile(plugin .. '/{item}.lua')"))
         .exec()
         .expect("geotag");
     lua.load("return table.concat(shown, '\\n')")
@@ -382,7 +385,7 @@ fn the_plug_in_geotags_the_photos_and_leaves_located_ones_alone() {
         {},
     }";
     let lua = lightroom(&home, &strava, photos, "{ 'ok' }");
-    let shown = geotag(&lua);
+    let shown = geotag(&lua, "FromStrava");
     assert_eq!(latitude(&lua, 1), Some(30.01), "{shown}");
     assert_eq!(latitude(&lua, 2), Some(1.0));
     assert_eq!(latitude(&lua, 3), None);
@@ -398,13 +401,169 @@ fn the_plug_in_geotags_the_photos_and_leaves_located_ones_alone() {
     assert_eq!(left, 0, "temporary files were left behind");
 }
 
+const GPX: &str = r#"<gpx xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>
+    <trkpt lat="30.00" lon="31.2"><ele>20</ele><time>2026-12-15T07:42:00Z</time></trkpt>
+    <trkpt lat="30.01" lon="31.2"><ele>30</ele><time>2026-12-15T07:43:00Z</time></trkpt>
+    </trkseg></trk></gpx>"#;
+
+/// A TIFF, which is what most raw files are too, that was taken at 09:42:30
+/// by a clock the camera says was `offset` ahead of UTC.
+fn photo(offset: &str) -> Vec<u8> {
+    let entry = |tag: u16, kind: u16, count: u32, value: u32| {
+        [
+            &tag.to_be_bytes()[..],
+            &kind.to_be_bytes(),
+            &count.to_be_bytes(),
+            &value.to_be_bytes(),
+        ]
+        .concat()
+    };
+    let mut file = b"MM\0\x2a\0\0\0\x08\0\x01".to_vec();
+    file.extend(entry(0x8769, 4, 1, 26));
+    file.extend([0, 0, 0, 0, 0, 2]);
+    file.extend(entry(0x9003, 2, 20, 56));
+    file.extend(entry(0x9011, 2, 7, 76));
+    file.extend([0; 4]);
+    file.extend(b"2026:12:15 09:42:30\0");
+    file.extend(offset.as_bytes());
+    file.resize(256, 0);
+    file
+}
+
+fn jpeg(tiff: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(tiff.len() + 8).expect("small");
+    [
+        b"\xff\xd8\xff\xe1",
+        &length.to_be_bytes()[..],
+        b"Exif\0\0",
+        tiff,
+        b"\xff\xda\0\x02picture\xff\xd9",
+    ]
+    .concat()
+}
+
+#[test]
+fn the_plug_in_takes_track_files_and_needs_no_strava() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let track = home.0.path().join("a walk.gpx");
+    fs::write(&track, GPX).expect("track");
+    let photos = "{ { dateTimeOriginalISO8601 = '2026-12-15T09:42:30' } }";
+    let answers = format!("{{ {{ '{}' }}, 'ok' }}", track.display());
+    let lua = lightroom(&home, &strava, photos, &answers);
+    let shown = geotag(&lua, "FromFiles");
+    assert_eq!(latitude(&lua, 1), Some(30.005), "{shown}");
+    assert!(
+        shown.contains("a walk.gpx") && shown.contains("the walk's local time"),
+        "{shown}"
+    );
+    assert_eq!(strava.asked(""), 0);
+}
+
+#[test]
+fn the_plug_in_learns_the_cameras_zone_from_the_photos_file() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let track = home.0.path().join("walk.gpx");
+    fs::write(&track, GPX.replace("T07:", "T14:")).expect("track");
+    let file = home.0.path().join("1.nef");
+    fs::write(&file, photo("-05:00")).expect("photo");
+    let photos = format!(
+        "{{ {{ dateTimeOriginalISO8601 = '2026-12-15T09:42:30', path = '{}' }} }}",
+        file.display()
+    );
+    let answers = format!("{{ {{ '{}' }}, 'ok' }}", track.display());
+    let lua = lightroom(&home, &strava, &photos, &answers);
+    let shown = geotag(&lua, "FromFiles");
+    assert_eq!(latitude(&lua, 1), Some(30.005), "{shown}");
+    assert!(shown.contains("the camera recorded"), "{shown}");
+}
+
+#[test]
+fn tag_writes_into_a_jpeg_and_beside_a_raw_file_and_only_once() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let folder = home.0.path().join("photos");
+    fs::create_dir_all(folder.join("raw")).expect("folder");
+    let path = |name: &str| folder.join(name);
+    let raw = photo("+02:00");
+    fs::write(path("walk.gpx"), GPX).expect("track");
+    fs::write(path("1.JPG"), jpeg(&raw)).expect("jpeg");
+    fs::write(path("raw/2.NEF"), &raw).expect("raw");
+    fs::write(path("raw/._2.NEF"), "not a photo").expect("litter");
+    let (track, photos) = (path("walk.gpx"), folder.clone());
+    let arguments = [
+        "tag",
+        "--track",
+        track.to_str().expect("text"),
+        photos.to_str().expect("text"),
+    ];
+
+    let dry = home
+        .run(&strava, &[&arguments[..], &["-n"]].concat(), "")
+        .expect("dry run");
+    assert!(dry.contains("1.JPG\t30.0050000\t31.2000000"), "{dry}");
+    assert_eq!(
+        fs::read(path("1.JPG")).expect("jpeg"),
+        jpeg(&raw),
+        "a dry run wrote"
+    );
+
+    let output = home.run(&strava, &arguments, "").expect("tag");
+    assert!(output.contains("2 of 2 photos can be placed"), "{output}");
+    let tagged = fs::read(path("1.JPG")).expect("jpeg");
+    assert!(tagged.ends_with(b"picture\xff\xd9"));
+    let taken = photowalker_core::photo::read(std::io::Cursor::new(tagged)).expect("read");
+    assert!(taken.located);
+    assert_eq!(
+        fs::read(path("raw/2.NEF")).expect("raw"),
+        raw,
+        "a raw file was changed"
+    );
+    let sidecar = fs::read_to_string(path("raw/2.xmp")).expect("sidecar");
+    assert!(sidecar.contains("30,0.300000N"), "{sidecar}");
+
+    let again = home.run(&strava, &arguments, "").expect("again");
+    assert!(again.contains("2 already had a location"), "{again}");
+    assert_eq!(
+        fs::read_dir(&folder).expect("folder").count(),
+        3,
+        "a draft was left behind"
+    );
+}
+
+#[test]
+fn tag_reports_a_file_it_cannot_tag_and_does_the_rest() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let path = |name: &str| home.0.path().join(name).to_str().expect("text").to_owned();
+    fs::write(path("walk.gpx"), GPX).expect("track");
+    fs::write(path("1.jpg"), jpeg(&photo("+02:00"))).expect("jpeg");
+    fs::write(path("2.heic"), "").expect("heic");
+    let error = home
+        .run(
+            &strava,
+            &[
+                "tag",
+                &path("1.jpg"),
+                &path("2.heic"),
+                "--track",
+                &path("walk.gpx"),
+            ],
+            "",
+        )
+        .expect_err("one failed");
+    assert!(
+        error.contains("1 failed") && error.contains("2.heic"),
+        "{error}"
+    );
+    let taken = photowalker_core::photo::read(fs::File::open(path("1.jpg")).expect("open"));
+    assert!(taken.expect("read").located);
+}
+
 #[test]
 fn cancelling_changes_nothing_and_adjusting_tries_again() {
     let (home, strava) = (Home::signed_in(), Strava::start());
     let photos = "{ { dateTimeOriginalISO8601 = '2026-12-15T09:52:00' } }";
     let answers = "{ 'other', { clock = '+02:00', fast = 120 }, 'cancel' }";
     let lua = lightroom(&home, &strava, photos, answers);
-    let shown = geotag(&lua);
+    let shown = geotag(&lua, "FromStrava");
     assert_eq!(latitude(&lua, 1), None);
     assert!(
         shown.contains("the walk's local time") && shown.contains("UTC+02"),
@@ -417,7 +576,7 @@ fn the_plug_in_passes_on_why_it_failed() {
     let (home, strava) = (Home::new(), Strava::start());
     let photos = "{ { dateTimeOriginalISO8601 = '2026-12-15T09:52:00' } }";
     let lua = lightroom(&home, &strava, photos, "{}");
-    assert!(geotag(&lua).contains("Plug-in Manager"));
+    assert!(geotag(&lua, "FromStrava").contains("Plug-in Manager"));
     let status: String = lua
         .load("return press('Connect', { clientId = '12', clientSecret = '' })")
         .eval()
@@ -442,7 +601,7 @@ fn the_panel_disconnects() {
 #[test]
 fn the_plug_in_and_the_program_are_one_version() {
     let lua = Lua::new();
-    let info = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin/photowalker.lrplugin/Info.lua");
+    let info = source().join("Info.lua");
     let info: Table = lua.load(info).eval().expect("Info.lua");
     let version: Table = info.get("VERSION").expect("VERSION");
     let part = |name: &str| version.get::<u32>(name).expect("part");

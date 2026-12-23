@@ -5,6 +5,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use jiff::{Timestamp, tz::Offset};
+use photowalker_core::{
+    matching::Walk,
+    track::{Place, Track},
+};
 use reqwest::{
     StatusCode,
     blocking::{Client, RequestBuilder, Response},
@@ -12,10 +16,7 @@ use reqwest::{
 use serde::{Deserialize, de::DeserializeOwned};
 use url::Url;
 
-use crate::{
-    credentials::{App, Credentials, Tokens},
-    track::{Place, Track},
-};
+use crate::credentials::{App, Credentials, Tokens};
 
 /// Moves to `https://api-v3.strava.com`, which opens on 4 January 2027. Strava
 /// has not said when this one closes.
@@ -62,14 +63,6 @@ struct Summary {
     elapsed_time: i64,
     #[serde(default)]
     start_latlng: Option<Vec<f64>>,
-}
-
-pub struct Walk {
-    pub id: u64,
-    pub name: String,
-    pub start: i64,
-    pub end: i64,
-    pub offset: Offset,
 }
 
 #[derive(Deserialize)]
@@ -172,9 +165,14 @@ impl Strava {
         Ok(())
     }
 
-    /// Every activity with a route that started between two instants, oldest
-    /// first. A ride is as good as a walk.
-    pub fn walks(&self, credentials: &Credentials, after: i64, before: i64) -> Result<Vec<Walk>> {
+    /// Every activity with a route that started between two instants, with its
+    /// id, oldest first. A ride is as good as a walk.
+    pub fn walks(
+        &self,
+        credentials: &Credentials,
+        after: i64,
+        before: i64,
+    ) -> Result<Vec<(u64, Walk)>> {
         let mut walks = Vec::new();
         for page in 1.. {
             let request = self
@@ -191,27 +189,27 @@ impl Strava {
                 }
                 let start = activity.start_date.as_millisecond();
                 let ahead = activity.start_date_local.as_second() - activity.start_date.as_second();
-                walks.push(Walk {
-                    id: activity.id,
+                let walk = Walk {
                     name: activity.name,
                     start,
                     end: start + activity.elapsed_time * 1000,
                     offset: Offset::from_seconds(ahead.try_into()?)?,
-                });
+                };
+                walks.push((activity.id, walk));
             }
             // A page can come back short without being the last.
             if last {
                 break;
             }
         }
-        walks.sort_by_key(|walk| walk.start);
+        walks.sort_by_key(|(_, walk)| walk.start);
         Ok(walks)
     }
 
-    pub fn track(&self, credentials: &Credentials, walk: &Walk) -> Result<Track> {
+    pub fn track(&self, credentials: &Credentials, id: u64, start: i64) -> Result<Track> {
         let request = self
             .http
-            .get(format!("{}/activities/{}/streams", self.api, walk.id))
+            .get(format!("{}/activities/{}/streams", self.api, id))
             .bearer_auth(&credentials.tokens.access)
             .query(&[("keys", "time,latlng,altitude"), ("key_by_type", "true")]);
         let streams: Streams = read(request)?;
@@ -231,7 +229,7 @@ impl Strava {
                         longitude,
                         altitude: altitude.get(i).copied(),
                     };
-                    (walk.start + seconds * 1000, place)
+                    (start + seconds * 1000, place)
                 })
                 .collect(),
         ))

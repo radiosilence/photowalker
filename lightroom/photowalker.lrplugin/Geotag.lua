@@ -1,6 +1,6 @@
--- The menu item: asks photowalker where the selected photos were taken, shows
--- what it found, and on a yes writes the locations to the catalogue in one
--- step that Undo takes back.
+-- What both menu items do: asks photowalker where the selected photos were
+-- taken, shows what it found, and on a yes writes the locations to the
+-- catalogue in one step that Undo takes back.
 
 local LrApplication = import "LrApplication"
 local LrBinding = import "LrBinding"
@@ -11,11 +11,14 @@ local LrView = import "LrView"
 
 local Photowalker = require "Photowalker"
 
-local TITLE = "Geotag from Strava"
+local Geotag = {}
+
+local TITLE = "Geotag Photos"
 
 local function clocks()
 	local items = {
 		{ title = "Work it out", value = "auto" },
+		{ title = "The time zone each photo records", value = "camera" },
 		{ title = "The walk's local time", value = "walk" },
 		{ title = "This computer's time zone", value = "home" },
 	}
@@ -70,24 +73,27 @@ local function adjust(context, settings)
 end
 
 -- The photos' places by index and the summary, or nil and the reason.
-local function find(context, photos, metadata, settings)
+local function find(context, photos, metadata, settings, tracks)
 	local lines, kept = {}, 0
 	for index, photo in ipairs(photos) do
 		if metadata[photo].gps and not settings.replace then
 			kept = kept + 1
 		else
-			lines[#lines + 1] = index .. "\t" .. (metadata[photo].dateTimeOriginalISO8601 or "") .. "\n"
+			local taken = metadata[photo].dateTimeOriginalISO8601 or ""
+			lines[#lines + 1] = index .. "\t" .. taken .. "\t" .. (metadata[photo].path or "") .. "\n"
 		end
 	end
 	if #lines == 0 then
 		return {}, "Every photo selected already has a location."
 	end
 
-	local progress = LrProgressScope({ title = "Finding walks on Strava", functionContext = context })
-	local output, reason = Photowalker.run(
-		{ "match", "--clock", settings.clock, "--fast", string.format("%d", settings.fast or 0) },
-		table.concat(lines)
-	)
+	local progress = LrProgressScope({ title = "Finding where photos were taken", functionContext = context })
+	local arguments = { "match", "--clock", settings.clock, "--fast", string.format("%d", settings.fast or 0) }
+	for _, track in ipairs(tracks) do
+		arguments[#arguments + 1] = "--track"
+		arguments[#arguments + 1] = track
+	end
+	local output, reason = Photowalker.run(arguments, table.concat(lines))
 	progress:done()
 	if not output then
 		return nil, reason
@@ -128,30 +134,35 @@ local function write(catalog, places)
 	end
 end
 
-LrFunctionContext.postAsyncTaskWithContext("photowalker.geotag", function(context)
-	LrDialogs.attachErrorDialogToFunctionContext(context)
-	local catalog = LrApplication.activeCatalog()
-	local photos = catalog:getTargetPhotos()
-	local metadata = catalog:batchGetRawMetadata(photos, { "dateTimeOriginalISO8601", "gps" })
-	local settings = { clock = "auto", fast = 0, replace = false }
+-- `tracks` are the files to find walks in; none means Strava.
+function Geotag.run(tracks)
+	LrFunctionContext.postAsyncTaskWithContext("photowalker.geotag", function(context)
+		LrDialogs.attachErrorDialogToFunctionContext(context)
+		local catalog = LrApplication.activeCatalog()
+		local photos = catalog:getTargetPhotos()
+		local metadata = catalog:batchGetRawMetadata(photos, { "dateTimeOriginalISO8601", "gps", "path" })
+		local settings = { clock = "auto", fast = 0, replace = false }
 
-	while true do
-		local places, summary = find(context, photos, metadata, settings)
-		if not places then
-			LrDialogs.message(TITLE, summary, "critical")
-			return
+		while true do
+			local places, summary = find(context, photos, metadata, settings, tracks)
+			if not places then
+				LrDialogs.message(TITLE, summary, "critical")
+				return
+			end
+			local answer
+			if #places > 0 then
+				answer = LrDialogs.confirm(TITLE, summary, "Geotag", "Cancel", "Adjust…")
+			elseif LrDialogs.confirm(TITLE, summary, "Adjust…", "Cancel") == "ok" then
+				answer = "other"
+			end
+			if answer == "ok" then
+				write(catalog, places)
+				return
+			elseif answer ~= "other" or not adjust(context, settings) then
+				return
+			end
 		end
-		local answer
-		if #places > 0 then
-			answer = LrDialogs.confirm(TITLE, summary, "Geotag", "Cancel", "Adjust…")
-		elseif LrDialogs.confirm(TITLE, summary, "Adjust…", "Cancel") == "ok" then
-			answer = "other"
-		end
-		if answer == "ok" then
-			write(catalog, places)
-			return
-		elseif answer ~= "other" or not adjust(context, settings) then
-			return
-		end
-	end
-end)
+	end)
+end
+
+return Geotag

@@ -4,12 +4,12 @@
 set -euo pipefail
 binary=${PHOTOWALKER_BINARY:-}
 if [ -z "$binary" ]; then
-  cargo build --release --locked
+  cargo build --release --locked -p photowalker
   binary=target/release/photowalker
 fi
 out=target/plugin/photowalker.lrplugin
 rm -rf "$out"
 mkdir -p "$out"
-cp plugin/photowalker.lrplugin/*.lua LICENSE "$out/"
+cp lightroom/photowalker.lrplugin/*.lua LICENSE "$out/"
 install -m 755 "$binary" "$out/photowalker"
 echo "$out"

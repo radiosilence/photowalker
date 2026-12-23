@@ -6,7 +6,7 @@
 set -euo pipefail
 version=${usage_version:-${1:?the new version}}
 IFS=. read -r major minor revision <<< "$version"
-info=plugin/photowalker.lrplugin/Info.lua
-sed -i.bak "s/^\tVERSION = .*/\tVERSION = { major = $major, minor = $minor, revision = $revision },/" "$info"
+info=lightroom/photowalker.lrplugin/Info.lua
+sed -i.bak "s/VERSION = {.*}/VERSION = { major = $major, minor = $minor, revision = $revision }/" "$info"
 rm -f "$info.bak"
-grep -q "major = $major, minor = $minor, revision = $revision" "$info"
+grep -q "	VERSION = { major = $major, minor = $minor, revision = $revision" "$info"

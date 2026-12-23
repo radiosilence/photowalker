@@ -1,6 +1,6 @@
 # photowalker
 
-A Lightroom Classic plug-in (macOS) that geotags selected photos from activities on Strava. It ships as `photowalker.lrplugin.zip` on each GitHub release: Lua for Lightroom, around a Rust program that does the work. The [kōan standard](https://github.com/radiosilence/koan/blob/main/STANDARD.md) applies. The README says how it behaves; change it in the same PR as the behaviour.
+Geotags photos from walks on Strava or in GPX, TCX and FIT files, as a Lightroom Classic plug-in (macOS) and a command. It ships as `photowalker.lrplugin.zip`, Lua around the Rust command, and the command alone, on each GitHub release. The README's table says where things live. The [kōan standard](https://github.com/radiosilence/koan/blob/main/STANDARD.md) applies. The README says how it behaves; change it in the same PR as the behaviour.
 
 ## Git
 
@@ -29,11 +29,13 @@ mise run plugin:install   # build it and install it into Lightroom Classic, on a
 
 ## Invariants
 
-- **The Lua holds no logic.** Lightroom's Lua cannot be tested in Lightroom from here, so it passes capture times to the program and shows what comes back. `tests/end_to_end.rs` runs it against `tests/lightroom.lua`, a stand-in for the SDK written from Adobe's reference; nothing in CI proves it against Lightroom itself.
-- **A capture time is what the camera's clock showed.** Any zone after it is dropped, since Adobe does not say what it means. `src/clock.rs` works out the zone.
-- **A photo is never placed by guesswork.** Across a long gap in a walk, or away from any walk, it gets no location; a clock that could be read two ways is said to be.
+- **`photowalker-core` does no I/O.** Bytes and values in, values out. Both front ends, `tag` and the plug-in's `match`, place photos through `walks::Matching`, so neither can differ from the other.
+- **A raw file is never written.** Its location goes in the sidecar, where only the location changes. In a JPEG, DNG or TIFF nothing moves: the place is added at the end of the metadata and pointed to. Every file is replaced whole, by a rename.
+- **The Lua holds no logic.** Lightroom's Lua cannot be tested in Lightroom from here, so it passes capture times to the program and shows what comes back. `crates/photowalker/tests/end_to_end.rs` runs it against `tests/lightroom.lua`, a stand-in for the SDK written from Adobe's reference; nothing in CI proves it against Lightroom itself.
+- **A capture time is what the camera's clock showed.** Any zone Lightroom puts after it is dropped, since Adobe does not say what it means; the zone the camera recorded is read from the file. `clock.rs` works out which to believe.
+- **A photo is never placed by guesswork.** Across a long gap in a walk, or away from any walk, it gets no location; a clock that could be read two ways is said to be, however few photos the other fits.
 - **Strava's refresh token is saved the moment it changes.** Strava forgets the old one at once, so a lost one means signing in again.
 - **The secret never appears in an argument, an error or `Debug`,** and the plug-in deletes the file that carried it.
 - **`Cargo.toml` and `Info.lua` state one version;** `release:bump` moves the second and a test compares them.
 
-Strava's API moves to `https://api-v3.strava.com`, open from 4 January 2027 with no closing date given for the old address: `API` in `src/strava.rs`.
+Strava's API moves to `https://api-v3.strava.com`, open from 4 January 2027 with no closing date given for the old address: `API` in `crates/photowalker/src/strava.rs`.

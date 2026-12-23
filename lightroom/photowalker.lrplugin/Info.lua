@@ -1,7 +1,6 @@
-local geotag = {
-	title = "Geotag from Strava…",
-	file = "Geotag.lua",
-	enabledWhen = "photosSelected",
+local items = {
+	{ title = "Geotag from Strava…", file = "FromStrava.lua", enabledWhen = "photosSelected" },
+	{ title = "Geotag from Track Files…", file = "FromFiles.lua", enabledWhen = "photosSelected" },
 }
 
 return {
@@ -13,8 +12,8 @@ return {
 	LrPluginInfoProvider = "PluginInfo.lua",
 	-- Library > Plug-in Extras, and File > Plug-in Extras, which is there in
 	-- every module.
-	LrLibraryMenuItems = { geotag },
-	LrExportMenuItems = { geotag },
+	LrLibraryMenuItems = items,
+	LrExportMenuItems = items,
 	-- Cargo.toml's version; a test holds them together.
 	VERSION = { major = 0, minor = 0, revision = 0 },
 }

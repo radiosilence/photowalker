@@ -1,0 +1,1 @@
+- **Walks come from GPX, TCX and FIT files too.** `--track` at a terminal, or Geotag from Track Files in Lightroom, uses files instead of Strava, with no sign-in.
