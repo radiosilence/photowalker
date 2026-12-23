@@ -24,6 +24,10 @@ pub struct Credentials {
     pub app: App,
     pub tokens: Tokens,
     pub name: Option<String>,
+    /// The computer's time zone at the first sign-in, taken as home's: a
+    /// laptop abroad has usually moved to local time, and the camera may not.
+    #[serde(default)]
+    pub home: Option<String>,
 }
 
 fn directory() -> Result<PathBuf> {

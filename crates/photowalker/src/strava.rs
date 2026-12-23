@@ -4,7 +4,10 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use jiff::{Timestamp, tz::Offset};
+use jiff::{
+    Timestamp,
+    tz::{Offset, TimeZone},
+};
 use photowalker_core::{
     matching::Walk,
     track::{Place, Track},
@@ -124,6 +127,7 @@ impl Strava {
         }
         Ok(Credentials {
             name: answer.athlete.and_then(|athlete| athlete.firstname),
+            home: TimeZone::system().iana_name().map(str::to_owned),
             app,
             tokens: Tokens {
                 access: answer.access_token,

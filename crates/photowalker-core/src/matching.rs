@@ -187,7 +187,15 @@ pub fn place<E: Display>(
     let mut summary = if placed.is_empty() {
         nothing(photos, walks, clock)
     } else {
-        found(photos.len(), placed.len(), &on_walk, walks, clock, rival)
+        found(
+            photos.len(),
+            placed.len(),
+            &on_walk,
+            walks,
+            clock,
+            rival,
+            options.fast_ms,
+        )
     };
     if let Some(reason) = reason {
         let _ = write!(
@@ -206,6 +214,7 @@ fn found(
     walks: &[Walk],
     clock: Clock,
     rival: Option<(Clock, usize)>,
+    fast_ms: i64,
 ) -> String {
     let mut text = format!("{placed} of {} can be placed:\n", count(photos, "photo"));
     for (walk, photos) in on_walk {
@@ -218,7 +227,12 @@ fn found(
             "The rest were taken where no walk was being recorded."
         );
     }
-    let _ = write!(text, "Camera clock read as {}.", clock.describe());
+    let _ = write!(text, "Camera clock read as {}", clock.describe());
+    if fast_ms != 0 {
+        let way = if fast_ms > 0 { "fast" } else { "slow" };
+        let _ = write!(text, ", {} s {way}", (fast_ms / 1000).abs());
+    }
+    text.push('.');
     if let Some((rival, fits)) = rival {
         let _ = write!(
             text,
@@ -370,7 +384,7 @@ mod tests {
         let photos = photos(&["2026-12-15T07:52:00", "2026-12-15T08:42:00"]);
         let outcome = run(&photos, &cairo(), &london());
         assert_eq!(minutes(&outcome), [10, 60]);
-        assert!(outcome.summary.contains("this computer's time zone"));
+        assert!(outcome.summary.contains("home's time zone"));
     }
 
     #[test]

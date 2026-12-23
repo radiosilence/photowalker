@@ -89,9 +89,18 @@ fn run(command: Command) -> Result<()> {
             None => println!("Not connected"),
         },
         Command::Disconnect => {
-            let Some(mut credentials) = Credentials::load()? else {
-                println!("Not connected");
-                return Ok(());
+            let mut credentials = match Credentials::load() {
+                Ok(Some(credentials)) => credentials,
+                Ok(None) => {
+                    println!("Not connected");
+                    return Ok(());
+                }
+                // Damaged, it can still hold the app's secret.
+                Err(error) => {
+                    Credentials::forget()?;
+                    return Err(error)
+                        .context("forgotten here, but remove it at strava.com/settings/apps too");
+                }
             };
             // Forgotten here whatever Strava says, since that was the point.
             let strava = Strava::new()?;

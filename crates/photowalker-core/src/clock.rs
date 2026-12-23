@@ -81,7 +81,7 @@ impl Clock {
         match self {
             Clock::Camera => "the time zone the camera recorded".into(),
             Clock::Walk(hours) => format!("the walk's local time{}", out(hours)),
-            Clock::Home(hours) => format!("this computer's time zone{}", out(hours)),
+            Clock::Home(hours) => format!("home's time zone{}", out(hours)),
             Clock::Fixed(offset) => format!("UTC{offset}"),
         }
     }

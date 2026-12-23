@@ -24,13 +24,17 @@ pub struct Matching {
     #[arg(long = "track", value_name = "FILE")]
     tracks: Vec<PathBuf>,
     /// The camera's clock: auto, camera (the time zone each photo records),
-    /// walk (the walk's local time), home (this computer's time zone) or an
-    /// offset such as +02:00
+    /// walk (the walk's local time), home (home's time zone) or an offset such
+    /// as +02:00
     #[arg(long, default_value = "auto", allow_hyphen_values = true, value_parser = clock)]
     clock: Setting,
     /// How many seconds fast the camera's clock ran; negative for slow
     #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
     fast: i32,
+    /// Home's time zone, such as Europe/London [default: this computer's when
+    /// Strava was first connected, or else now]
+    #[arg(long, value_name = "ZONE", value_parser = zone)]
+    home: Option<TimeZone>,
     /// How many seconds from a recorded point a photo may be
     #[arg(long, default_value_t = 300)]
     slack: u32,
@@ -45,13 +49,26 @@ fn clock(text: &str) -> Result<Setting, UnknownClock> {
     Clock::parse(text).map(Setting)
 }
 
+fn zone(name: &str) -> Result<TimeZone, jiff::Error> {
+    TimeZone::get(name)
+}
+
+/// A sign-in that cannot be read is no reason to fail when files are used.
+fn saved_home() -> Option<TimeZone> {
+    TimeZone::get(&Credentials::load().ok()??.home?).ok()
+}
+
 impl Matching {
     pub fn place(&self, photos: &[Photo]) -> Result<Outcome> {
         let options = Options {
             clock: self.clock.0,
             fast_ms: i64::from(self.fast) * 1000,
             slack_ms: i64::from(self.slack) * 1000,
-            home: TimeZone::system(),
+            home: self
+                .home
+                .clone()
+                .or_else(saved_home)
+                .unwrap_or_else(TimeZone::system),
         };
         if self.tracks.is_empty() {
             on_strava(photos, &options)

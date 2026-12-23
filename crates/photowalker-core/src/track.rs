@@ -13,6 +13,10 @@ const HOLE_MS: i64 = 2 * 60 * 1000;
 /// stood still: about the length of a pub.
 const STILL_METRES: f64 = 60.0;
 
+/// The longest hole to call standing still. A watch paused at the car and
+/// started there again hours later may have missed a whole walk.
+const STILL_MS: i64 = 60 * 60 * 1000;
+
 const EARTH_METRES: f64 = 6_371_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,7 +82,7 @@ impl Track {
         let before = next.checked_sub(1).map(|i| self.0[i]);
         let after = self.0.get(next).copied();
         if let (Some((t0, a)), Some((t1, b))) = (before, after)
-            && (t1 - t0 <= HOLE_MS || a.metres_to(b) <= STILL_METRES)
+            && (t1 - t0 <= HOLE_MS || (t1 - t0 <= STILL_MS && a.metres_to(b) <= STILL_METRES))
         {
             return Some((a.towards(b, (at - t0) as f64 / (t1 - t0) as f64), 0));
         }
@@ -121,6 +125,13 @@ mod tests {
         let track = Track::new(vec![(0, place(51.0, 0.0)), (10_000, place(51.1, 0.0))]);
         assert_eq!(track.at(-SLACK, SLACK), Some((place(51.0, 0.0), SLACK)));
         assert_eq!(track.at(10_000 + SLACK + 1, SLACK), None);
+    }
+
+    #[test]
+    fn a_watch_paused_for_hours_and_started_again_at_the_car_says_nothing() {
+        let hour = 3_600_000;
+        let track = Track::new(vec![(0, place(51.0, 0.0)), (3 * hour, place(51.0, 0.0))]);
+        assert_eq!(track.at(hour, SLACK), None);
     }
 
     #[test]

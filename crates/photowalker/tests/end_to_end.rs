@@ -393,7 +393,7 @@ fn the_plug_in_geotags_the_photos_and_leaves_located_ones_alone() {
         shown.contains("1 of 2 photos") && shown.contains("Morning Walk"),
         "{shown}"
     );
-    assert!(shown.contains("this computer's time zone"), "{shown}");
+    assert!(shown.contains("home's time zone"), "{shown}");
     assert!(shown.contains("1 already had a location"), "{shown}");
     let left = fs::read_dir(home.0.path().join("temp"))
         .expect("temp")
@@ -569,6 +569,57 @@ fn cancelling_changes_nothing_and_adjusting_tries_again() {
         shown.contains("the walk's local time") && shown.contains("UTC+02"),
         "{shown}"
     );
+}
+
+#[test]
+fn a_location_added_by_hand_during_the_search_is_kept() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    let photos = "{ { dateTimeOriginalISO8601 = '2026-12-15T09:52:00' } }";
+    let answers = "{ function() photos[1].gps = { latitude = 1, longitude = 1 } return 'ok' end }";
+    let lua = lightroom(&home, &strava, photos, answers);
+    geotag(&lua, "FromStrava");
+    assert_eq!(latitude(&lua, 1), Some(1.0));
+}
+
+#[test]
+fn a_correction_is_used_after_the_field_was_once_left_empty() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    let photos = "{ { dateTimeOriginalISO8601 = '2026-12-15T09:52:00' } }";
+    // An empty table changes nothing; `false` stands for an emptied field.
+    let answers = "{ 'other', { fast = false }, 'other', { fast = 120 }, 'cancel' }";
+    let lua = lightroom(&home, &strava, photos, answers);
+    let shown = geotag(&lua, "FromStrava");
+    assert!(shown.contains("120 s fast"), "{shown}");
+}
+
+#[test]
+fn home_is_where_strava_was_first_connected_or_what_is_said() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    let mut saved: Value =
+        serde_json::from_slice(&fs::read(home.credentials()).expect("read")).expect("json");
+    saved["home"] = "America/New_York".into();
+    fs::write(home.credentials(), saved.to_string()).expect("write");
+    // 07:52 UTC, by a clock left in New York.
+    let photo = "a\t2026-12-15T02:52:00\n";
+    let output = home.run(&strava, &["match"], photo).expect("match");
+    assert!(
+        output.contains("place\ta") && output.contains("home's time zone"),
+        "{output}"
+    );
+    let told = ["match", "--home", "Asia/Tokyo"];
+    let output = home
+        .run(&strava, &told, "a\t2026-12-15T16:52:00\n")
+        .expect("match");
+    assert!(output.contains("place\ta"), "{output}");
+}
+
+#[test]
+fn a_damaged_sign_in_is_still_deleted() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    fs::write(home.credentials(), "{\"app\": {\"client_secret\"").expect("damage");
+    let error = home.run(&strava, &["disconnect"], "").expect_err("damaged");
+    assert!(error.contains("remove it at strava.com"), "{error}");
+    assert!(!home.credentials().exists());
 }
 
 #[test]

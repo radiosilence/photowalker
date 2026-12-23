@@ -8,11 +8,16 @@ shown = {}
 
 local function answer(kind, title, text)
 	shown[#shown + 1] = text
-	return table.remove(answers, 1) or error("an unexpected " .. kind .. ": " .. tostring(text))
+	local given = table.remove(answers, 1) or error("an unexpected " .. kind .. ": " .. tostring(text))
+	-- A function is what the person did elsewhere before answering.
+	return type(given) == "function" and given() or given
 end
 
 local inside = false
 for _, photo in ipairs(photos) do
+	function photo:getRawMetadata(key)
+		return self[key]
+	end
 	function photo:setRawMetadata(key, value)
 		assert(inside, "metadata was set outside a write")
 		self[key] = value

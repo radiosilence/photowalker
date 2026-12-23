@@ -20,7 +20,7 @@ local function clocks()
 		{ title = "Work it out", value = "auto" },
 		{ title = "The time zone each photo records", value = "camera" },
 		{ title = "The walk's local time", value = "walk" },
-		{ title = "This computer's time zone", value = "home" },
+		{ title = "Home's time zone", value = "home" },
 	}
 	for hours = -12, 14 do
 		local offset = string.format("%s%02d:00", hours < 0 and "-" or "+", math.abs(hours))
@@ -66,9 +66,9 @@ local function adjust(context, settings)
 	if answer ~= "ok" then
 		return false
 	end
-	for key in pairs(settings) do
-		settings[key] = properties[key]
-	end
+	settings.clock = properties.clock
+	settings.fast = properties.fast or 0 -- nil when the field is left empty
+	settings.replace = properties.replace
 	return true
 end
 
@@ -88,7 +88,7 @@ local function find(context, photos, metadata, settings, tracks)
 	end
 
 	local progress = LrProgressScope({ title = "Finding where photos were taken", functionContext = context })
-	local arguments = { "match", "--clock", settings.clock, "--fast", string.format("%d", settings.fast or 0) }
+	local arguments = { "match", "--clock", settings.clock, "--fast", string.format("%d", settings.fast) }
 	for _, track in ipairs(tracks) do
 		arguments[#arguments + 1] = "--track"
 		arguments[#arguments + 1] = track
@@ -118,14 +118,20 @@ local function find(context, photos, metadata, settings, tracks)
 	return places, table.concat(summary, "\n")
 end
 
-local function write(catalog, places)
+local function write(catalog, places, replace)
 	local status = catalog:withWriteAccessDo(TITLE, function()
 		for _, place in ipairs(places) do
-			place.photo:setRawMetadata("gps", place.gps)
-			-- Adobe says nil clears a location but not that it clears an
-			-- altitude, and an error here would undo every photo.
-			if place.altitude then
-				place.photo:setRawMetadata("gpsAltitude", place.altitude)
+			-- Read again: Lightroom stays usable during the search, so someone
+			-- may have placed one by hand since.
+			if replace or not place.photo:getRawMetadata("gps") then
+				place.photo:setRawMetadata("gps", place.gps)
+				if place.altitude then
+					place.photo:setRawMetadata("gpsAltitude", place.altitude)
+				elseif replace then
+					-- The old place's altitude is wrong here. Adobe does not
+					-- say nil clears one, and an error would undo every photo.
+					pcall(place.photo.setRawMetadata, place.photo, "gpsAltitude", nil)
+				end
 			end
 		end
 	end, { timeout = 30 })
@@ -156,7 +162,7 @@ function Geotag.run(tracks)
 				answer = "other"
 			end
 			if answer == "ok" then
-				write(catalog, places)
+				write(catalog, places, settings.replace)
 				return
 			elseif answer ~= "other" or not adjust(context, settings) then
 				return

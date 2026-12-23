@@ -25,13 +25,13 @@ Select the photos, then **Library > Plug-in Extras > Geotag from Strava**, or **
 
 ### The camera's clock
 
-Newer cameras record a time zone with each photo; older ones only what their clock showed, and abroad that may be local time or still home's. photowalker tries all three, uses the one that puts most photos on a walk, and says which it chose. If none fits, it tries a clock that missed the change to or from summer time. A track file's local time comes from where it was recorded.
+Newer cameras record a time zone with each photo; older ones only what their clock showed, and abroad that may be local time or still home's. photowalker tries all three, uses the one that puts most photos on a walk, and says which it chose. Home is the computer's time zone when you first connected Strava, since a laptop abroad moves to local time by itself; `--home` sets it at a terminal. If none fits, it tries a clock that missed the change to or from summer time. A track file's local time comes from where it was recorded.
 
 When another reading would put photos somewhere else it says so; check a photo whose place you remember. **Adjust** sets the clock by hand, and corrects one that runs fast or slow: photograph the watch's face at the start of a walk and you have the difference to the second.
 
 ### Where a photo is put
 
-Between two recorded points, on the line between them. Up to five minutes before a walk starts or after it ends, at that end. In a gap of more than two minutes, at the nearer end if that is within five minutes, unless the gap starts and ends in the same place. Anywhere else, it gets no location.
+Between two recorded points, on the line between them. Up to five minutes before a walk starts or after it ends, at that end. In a gap of more than two minutes, at the nearer end if that is within five minutes, unless the gap is an hour or less and starts and ends in the same place. Anywhere else, it gets no location.
 
 ## At a terminal
 

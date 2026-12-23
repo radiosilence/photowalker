@@ -33,11 +33,16 @@ function Photowalker.run(arguments, input)
 		LrPathUtils.child(LrPathUtils.getStandardFilePath("temp"), "photowalker.in")
 	)
 	local paths = { input = input_path, output = input_path .. ".out", errors = input_path .. ".err" }
-	local command = { quote(LrPathUtils.child(_PLUGIN.path, "photowalker")) }
+	-- The input can hold the Strava app's secret and the program can wait
+	-- minutes for a sign-in, so the file goes as soon as the shell has it open.
+	local command = {
+		"{ rm -f " .. quote(paths.input) .. "; exec",
+		quote(LrPathUtils.child(_PLUGIN.path, "photowalker")),
+	}
 	for _, argument in ipairs(arguments) do
 		command[#command + 1] = quote(argument)
 	end
-	command[#command + 1] = "<" .. quote(paths.input)
+	command[#command + 1] = "; } <" .. quote(paths.input)
 	command[#command + 1] = ">" .. quote(paths.output)
 	command[#command + 1] = "2>" .. quote(paths.errors)
 
@@ -48,7 +53,6 @@ function Photowalker.run(arguments, input)
 		return LrTasks.execute(table.concat(command, " "))
 	end)
 	local output, errors = read(paths.output), read(paths.errors)
-	-- The input can hold the Strava app's secret, so nothing is left behind.
 	for _, path in pairs(paths) do
 		os.remove(path)
 	end
