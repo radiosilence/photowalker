@@ -1,6 +1,6 @@
 {
   "name": "@radiosilence/photowalker-auth-pulumi",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pulumi component that deploys photowalker's Strava sign-in service into Kubernetes",
   "license": "MIT",
   "type": "module",

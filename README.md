@@ -36,7 +36,7 @@ Between two recorded points, on the line between them. Up to five minutes before
 
 ## At a terminal
 
-`mise run cli:install` puts `photowalker` in Cargo's bin directory, on Linux too; a release has it for macOS as `photowalker-macos.tar.gz`.
+`cargo install photowalker` installs the command, on macOS and Linux, or `mise use -g cargo:photowalker` with mise. A release has it built for macOS as `photowalker-macos.tar.gz`, and `mise run cli:install` builds it from a checkout.
 
 ```sh
 photowalker tag ~/Pictures/cairo                      # walks from Strava

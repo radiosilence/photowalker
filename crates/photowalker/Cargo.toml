@@ -5,7 +5,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+readme.workspace = true
+# They run the plug-in, which is not in the crate.
+exclude = ["tests"]
 
 [lints]
 workspace = true
