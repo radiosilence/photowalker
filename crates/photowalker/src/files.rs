@@ -16,6 +16,7 @@ use photowalker_core::{
     photo::{self, Change, Home, Taken, sidecar},
     track::Place,
 };
+use tempfile::NamedTempFile;
 
 fn home(photo: &Path) -> Option<Home> {
     photo::home(photo.extension()?.to_str()?)
@@ -140,7 +141,8 @@ fn add(photo: &Path, at: u64, bytes: &[u8], header: u64, pointer: [u8; 4]) -> Re
     let length = file.metadata()?.len();
     let added = file.write_all_at(bytes, at).and_then(|()| file.sync_all());
     if let Err(error) = added {
-        // The photo is whole; this takes off what was added to its end.
+        // The photo is whole; this takes off what was added to its end. What
+        // was put in a JPEG's filler stays there, and is known for what it is.
         let _ = file.set_len(length);
         return Err(error.into());
     }
@@ -201,7 +203,7 @@ fn replace(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<(
     }
     write(draft.as_file_mut())?;
     match old {
-        Some(old) => keep(&path, &old, draft.as_file()),
+        Some(old) => keep(&path, &old, &draft),
         // A temporary file is its owner's alone; a new sidecar is as readable
         // as any other new file. A camera's card has no permissions to set,
         // and may refuse.
@@ -215,8 +217,9 @@ fn replace(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<(
 /// Gives a file's replacement what the disk keeps beside its contents: who may
 /// read it, when it was made, and Finder's tags. A disk that has no place for
 /// one of them refuses it, which is no reason not to tag the photo.
-fn keep(path: &Path, old: &Metadata, new: &File) {
+fn keep(path: &Path, old: &Metadata, draft: &NamedTempFile) {
     use xattr::FileExt;
+    let new = draft.as_file();
     let _ = new.set_permissions(old.permissions());
     for name in xattr::list(path).into_iter().flatten() {
         if let Ok(Some(value)) = xattr::get(path, &name) {
@@ -224,9 +227,17 @@ fn keep(path: &Path, old: &Metadata, new: &File) {
         }
     }
     #[cfg(target_os = "macos")]
-    if let Ok(made) = old.created() {
+    {
         use std::os::macos::fs::FileTimesExt;
-        let _ = new.set_times(fs::FileTimes::new().set_created(made));
+        if let Ok(made) = old.created() {
+            let _ = new.set_times(fs::FileTimes::new().set_created(made));
+        }
+        // A list of who else may, which macOS keeps apart from the rest.
+        if let Ok(others) = exacl::getfacl(path, None)
+            && !others.is_empty()
+        {
+            let _ = exacl::setfacl(&[draft.path()], &others, None);
+        }
     }
 }
 

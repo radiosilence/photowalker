@@ -137,7 +137,9 @@ fn on_strava(photos: &[Photo], options: &Options) -> Result<Outcome> {
         let streams = strava.streams(&credentials, id);
         failures += usize::from(streams.is_err());
         let streams = streams?;
-        if let Some(cache) = &cache {
+        if let Some(cache) = &cache
+            && streams.is_whole()
+        {
             let _ = cache.put(&name, &streams);
         }
         Ok(streams.track(walk.start))

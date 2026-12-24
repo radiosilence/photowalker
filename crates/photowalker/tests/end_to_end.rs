@@ -600,6 +600,13 @@ fn tag_adds_to_a_dng_and_replaces_a_jpeg_that_keeps_what_the_disk_knew_of_it() {
         file.expect("open").set_times(times).expect("times");
         made
     };
+    #[cfg(target_os = "macos")]
+    let others = {
+        let mut chmod = Command::new("/bin/chmod");
+        let status = chmod.args(["+a", "everyone allow read"]).arg(path("2.jpg"));
+        assert!(status.status().expect("chmod").success());
+        exacl::getfacl(path("2.jpg"), None).expect("list")
+    };
     let folder = home.0.path().to_str().expect("text").to_owned();
     let track = path("walk.gpx");
     let arguments = ["tag", &folder, "--track", track.to_str().expect("text")];
@@ -617,7 +624,11 @@ fn tag_adds_to_a_dng_and_replaces_a_jpeg_that_keeps_what_the_disk_knew_of_it() {
         assert_eq!(mark.as_deref(), Some(&b"green"[..]));
     }
     #[cfg(target_os = "macos")]
-    assert_eq!(jpeg.created().expect("made"), made);
+    {
+        assert_eq!(jpeg.created().expect("made"), made);
+        let kept = exacl::getfacl(path("2.jpg"), None).expect("list");
+        assert!(!kept.is_empty() && kept == others);
+    }
 }
 
 #[test]

@@ -46,7 +46,7 @@ photowalker connect                                   # sign in to Strava
 photowalker completions zsh                           # or bash, fish, elvish, powershell
 ```
 
-Point it at everything if that is easier: photos taken away from any walk are left as they are. Strava is asked once for the list of walks between the first photo and the last, 200 to a request, and then once for each walk that has photos on it. It allows a hundred requests a quarter of an hour; past that, run the same command again later and it carries on from where it stopped.
+Point it at everything if that is easier: photos taken away from any walk are left as they are. Strava is asked once for the list of walks between the first photo and the last, 200 to a request, and then once for each walk that has photos on it. It allows a hundred requests a quarter of an hour; past that, run the same command again later, with the `--clock` the first run read, and it carries on from where it stopped.
 
 Folders are searched all the way down, except for those that belong to an app, such as a Photos library or Lightroom's previews. `--clock`, `--fast` and `--slack` do what **Adjust** does, and `--replace` changes locations photos already have.
 

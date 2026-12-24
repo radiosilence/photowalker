@@ -193,7 +193,8 @@ impl Block {
         self.directory(photo, start)
     }
 
-    /// A directory's entries, and where the next directory is.
+    /// A directory's entries, and where the next directory is. One at the very
+    /// end of a file can lack the second, which is as good as there being none.
     pub fn directory(
         &self,
         photo: &mut (impl Read + Seek),
@@ -201,13 +202,11 @@ impl Block {
     ) -> Result<(Vec<Entry>, u32), Error> {
         let count = take::<2>(photo, self.base + u64::from(at))?;
         let count = usize::from(self.order.read_two(&count, 0).unwrap_or_default());
-        let mut bytes = vec![0; count * ENTRY + 4];
-        photo.read_exact(&mut bytes)?;
-        let (entries, next) = bytes.split_at(count * ENTRY);
-        Ok((
-            entries.as_chunks::<ENTRY>().0.to_vec(),
-            self.number(next, 0),
-        ))
+        let mut entries = vec![[0; ENTRY]; count];
+        photo.read_exact(entries.as_flattened_mut())?;
+        let mut next = Vec::new();
+        photo.by_ref().take(4).read_to_end(&mut next)?;
+        Ok((entries, self.number(&next, 0)))
     }
 
     pub fn tag(&self, entry: &Entry) -> u16 {

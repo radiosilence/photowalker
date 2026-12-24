@@ -158,11 +158,10 @@ fn jpeg(photo: &mut (impl Read + Seek), place: Place) -> Result<Change, Error> {
     let end = base + block.len() as u64;
     let tiff = Tiff::read(&mut Cursor::new(&block))?;
     if let Some(filler) = tiff.filler(&block) {
-        let at = filler.next_multiple_of(2);
-        let (bytes, pointer) = tiff.addition(at as u64, place)?;
-        if at + bytes.len() <= block.len() {
+        let (bytes, pointer) = tiff.addition(filler as u64, place)?;
+        if filler + bytes.len() <= block.len() {
             return Ok(Change::Within {
-                at: base + at as u64,
+                at: base + filler as u64,
                 bytes,
                 header: base + HEADER,
                 pointer,
@@ -318,6 +317,18 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_that_ends_the_file_need_not_say_there_is_no_other() {
+        // The time first, then a last directory of one entry that points to it.
+        let mut file = tiff_file(false);
+        file.truncate(76);
+        file[8..22].fill(0);
+        file[4..8].copy_from_slice(&76_u32.to_le_bytes());
+        file.extend([1, 0, 3, 0x90, 2, 0, 20, 0, 0, 0, 56, 0, 0, 0]);
+        let taken = read(Cursor::new(file)).expect("read");
+        assert_eq!(taken.wall, "2026-12-15T09:52:30".parse().ok());
+    }
+
+    #[test]
     fn a_jpegs_picture_is_not_touched() {
         let file = jpeg_file();
         let tagged = with_place(&file, PLACE).expect("tag");
@@ -354,6 +365,18 @@ mod tests {
             let again = with_place(&tagged, PLACE).expect("again");
             assert_eq!(again.len(), file.len());
         }
+        // A run that was stopped before it pointed to the place it wrote, twice.
+        let mut stopped = filled(&count, 65_440);
+        for altitude in [None, Some(3.0)] {
+            let place = Place { altitude, ..PLACE };
+            let Ok(Change::Within { at, bytes, .. }) = change(Cursor::new(&stopped), place) else {
+                panic!("not in the filler");
+            };
+            stopped[at as usize..at as usize + bytes.len()].copy_from_slice(&bytes);
+        }
+        let tagged = with_place(&stopped, PLACE).expect("after a stopped run");
+        assert_eq!(tagged.len(), stopped.len());
+        assert!((gps(&tagged).0 - PLACE.latitude).abs() < 1e-7);
         // What does not repeat may be something.
         let mut file = filled(&|_| 0, 65_518);
         file[60_000] = 1;

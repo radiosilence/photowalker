@@ -299,6 +299,13 @@ impl Strava {
 }
 
 impl Streams {
+    /// Whether it says where the walk went. Strava can answer before it has
+    /// finished with an activity, and the next answer may be better.
+    pub fn is_whole(&self) -> bool {
+        self.time.as_ref().is_some_and(|time| !time.data.is_empty())
+            && self.latlng.as_ref().is_some_and(|at| !at.data.is_empty())
+    }
+
     /// Its points, for a walk that started at `start`.
     pub fn track(self, start: i64) -> Track {
         let (Some(time), Some(latlng)) = (self.time, self.latlng) else {
@@ -356,5 +363,29 @@ fn checked(answer: Response) -> Result<Response> {
     match answer.json::<Fault>() {
         Ok(fault) => bail!("Strava answered {status}: {}", fault.message),
         Err(_) => bail!("Strava answered {status}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_with_no_route_in_it_is_not_worth_keeping() {
+        let whole = |text| {
+            serde_json::from_str::<Streams>(text)
+                .expect("streams")
+                .is_whole()
+        };
+        assert!(whole(
+            r#"{"time": {"data": [0]}, "latlng": {"data": [[30.0, 31.0]]}}"#
+        ));
+        for answer in [
+            "{}",
+            r#"{"time": {"data": [0]}}"#,
+            r#"{"time": {"data": []}, "latlng": {"data": []}}"#,
+        ] {
+            assert!(!whole(answer), "{answer}");
+        }
     }
 }

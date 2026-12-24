@@ -156,7 +156,8 @@ impl Tiff {
     /// Some cameras make their metadata as long as a JPEG allows whatever is
     /// in it, Nikon's with zeros and Fujifilm's with a count that starts again
     /// every 256 bytes. It is filler only if it repeats like that and lies
-    /// past everything the directories point to.
+    /// past everything the directories point to, but for places of ours that
+    /// were never pointed to, because the run that wrote them was stopped.
     pub fn filler(&self, file: &[u8]) -> Option<usize> {
         let mut photo = Cursor::new(file);
         let block = &self.block;
@@ -191,7 +192,25 @@ impl Tiff {
                 }
             }
         }
-        let end = usize::try_from(end).ok()?;
+        let mut end = usize::try_from(end).ok()?.next_multiple_of(2);
+        let ours = [Some(0.0), None].map(|altitude| Place {
+            latitude: 0.0,
+            longitude: 0.0,
+            altitude,
+        });
+        let ours = [
+            self.addition(0, ours[0]).ok()?.0,
+            self.addition(0, ours[1]).ok()?.0,
+        ];
+        // Alike whatever the place: how many entries, and the first of them.
+        let abandoned = |at: usize| {
+            let there = file.get(at..)?;
+            let same = |ours: &&Vec<u8>| there.starts_with(&ours[..2 + ENTRY]);
+            ours.iter().find(same).map(Vec::len)
+        };
+        while let Some(length) = abandoned(end) {
+            end += length;
+        }
         let tail = file.get(end..)?;
         let again = tail.get(256..)?;
         (again.len() >= 256 && again.iter().zip(tail).all(|(a, b)| a == b)).then_some(end)
