@@ -7,8 +7,9 @@
 //! tried, and the one that puts most photos inside a walk is used.
 
 use jiff::{
-    SignedDuration,
+    Span, SpanRound, Unit,
     civil::{DateTime, date},
+    fmt::friendly::{Direction, SpanPrinter},
     tz::{Offset, TimeZone},
 };
 
@@ -124,13 +125,19 @@ impl Clock {
         match fast_ms + i64::from(hours) * 3_600_000 {
             0 => format!("--clock {clock}"),
             // Without spaces, so that it needs no quotes.
-            fast => format!("--clock {clock} --fast {}", compact(fast)),
+            fast => format!("--clock {clock} --fast {}", length(fast).replace(' ', "")),
         }
     }
 }
 
-fn compact(ms: i64) -> String {
-    format!("{:#}", SignedDuration::from_millis(ms)).replace(' ', "")
+/// `1h 7m 13s`, or `-9400d`.
+pub fn length(ms: i64) -> String {
+    const PRINTER: SpanPrinter = SpanPrinter::new().direction(Direction::Sign);
+    let whole = SpanRound::new().largest(Unit::Day).days_are_24_hours();
+    let span = Span::new()
+        .try_milliseconds(ms)
+        .and_then(|span| span.round(whole));
+    span.map_or_else(|_| format!("{ms}ms"), |span| PRINTER.span_to_string(&span))
 }
 
 /// `+02:00`, `-3:30` or `0`.
@@ -183,6 +190,15 @@ mod tests {
         assert_eq!(parse("0"), Some(0));
         assert_eq!(parse("+25:00"), None);
         assert!(Clock::parse("Cairo").is_err());
+    }
+
+    #[test]
+    fn a_length_of_time_reads_as_it_would_be_typed() {
+        let out: i64 = 4_033_000;
+        assert_eq!(length(out), "1h 7m 13s");
+        assert_eq!(length(-9400 * 86_400_000), "-9400d");
+        assert_eq!(Clock::Walk(1).said(0), "--clock walk --fast 1h");
+        assert_eq!(Clock::Walk(-1).said(-60_000), "--clock walk --fast -1h1m");
     }
 
     #[test]
