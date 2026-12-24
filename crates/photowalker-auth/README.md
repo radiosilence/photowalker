@@ -30,4 +30,4 @@ It makes no Ingress: route the hostname to the Service, `photowalker-auth-servic
 
 ## Releasing
 
-The image and the package share a version of their own, in `Cargo.toml`, `deploy/pulumi/package.json` and `APP_VERSION` in `deploy/pulumi/src/versions.ts`; a test compares them. A push to main that changes it releases both, tagged `photowalker-auth-v<version>`, once `Checks` has passed.
+The image and the package share a version of their own, in `Cargo.toml`, `deploy/pulumi/package.json` and `APP_VERSION` in `deploy/pulumi/src/versions.ts`; a test compares them. A push to main that changes it releases both, tagged `photowalker-auth-v<version>`, once the checks have passed, without waiting for the plug-in's Mac build.

@@ -132,7 +132,7 @@ async fn headers_and_log(request: Request, next: Next) -> Response {
 }
 
 /// How long the listener stays open after SIGTERM, so Traefik stops routing
-/// here before the socket closes; serve-from-env explains the window.
+/// here before the socket closes: Kubernetes tells both at the same moment.
 const DRAIN: Duration = Duration::from_secs(5);
 
 async fn shutdown_signal(mut term: Signal) {

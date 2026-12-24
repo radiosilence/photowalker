@@ -201,7 +201,7 @@ jobs:
           retention-days: 7
 
   # Pushed under the commit, which nothing deploys; `auth-release` gives it
-  # the version once `Checks` has passed. Run once first, as the image runs it.
+  # the version once the checks have passed. Run once first, as the image runs it.
   auth-image:
     name: Sign-in service's image
     needs: auth-build
@@ -234,7 +234,7 @@ jobs:
           file=crates/photowalker-auth/Dockerfile
           docker buildx build --load -t auth -f "$file" --platform linux/amd64 dist
           docker run -d --rm --name auth --read-only -p 8080:8080 -e STRAVA_CLIENT_ID=12 -e STRAVA_CLIENT_SECRET=none auth
-          curl -sSf --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/client | grep -qx '{"client_id":"12"}'
+          curl -sSf --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/client | grep -qx '{"client_id":"12"}'
           docker stop auth
           docker buildx build --push -t "$AUTH_IMAGE:$GITHUB_SHA" -f "$file" --platform linux/amd64,linux/arm64 \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" dist
@@ -296,12 +296,14 @@ jobs:
   # The image's version tag, then the package that pins it, then the release,
   # which jaritanet's updater reads as proof that both exist. Every step can
   # run again, so a release that failed part way is finished by the next push.
+  # It waits for the checks it needs rather than for `Checks`, which waits for
+  # the plug-in and so for a Mac, and those can be hours away.
   auth-release:
     name: Release the sign-in service
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    needs: [version, checks, auth-image]
-    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.auth-image.result == 'success' && needs.version.outputs.auth-release == 'true' }}
+    needs: [version, check, audit, auth-image]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.audit.result == 'success' && needs.auth-image.result == 'success' && needs.version.outputs.auth-release == 'true' }}
     concurrency:
       group: auth-release
       cancel-in-progress: false
@@ -323,10 +325,27 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - run: docker buildx imagetools create -t "$AUTH_IMAGE:v$VERSION" -t "$AUTH_IMAGE:latest" "$AUTH_IMAGE:$GITHUB_SHA"
+      # A run before this one may have released it while this one waited; its
+      # tag must not move to another build.
+      - name: Is it still to be released?
+        id: still
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if out=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/photowalker-auth-v$VERSION" 2>&1); then
+            echo "::notice::photowalker-auth v$VERSION is already released"
+          elif grep -q 'HTTP 404' <<< "$out"; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::cannot tell whether it is released: $out"
+            exit 1
+          fi
+      - if: steps.still.outputs.release == 'true'
+        run: docker buildx imagetools create -t "$AUTH_IMAGE:v$VERSION" -t "$AUTH_IMAGE:latest" "$AUTH_IMAGE:$GITHUB_SHA"
       # Only a 404 means the package is not out: a version cannot be published
       # twice.
       - name: Publish the Pulumi package
+        if: steps.still.outputs.release == 'true'
         working-directory: crates/photowalker-auth/deploy/pulumi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -345,7 +364,8 @@ jobs:
           fi
       # Never the latest release, which is the one people download photowalker
       # from.
-      - env:
+      - if: steps.still.outputs.release == 'true'
+        env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "photowalker-auth-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
