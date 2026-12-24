@@ -6,7 +6,7 @@ use std::{
 };
 
 use jiff::{
-    Timestamp,
+    SignedDuration, Timestamp,
     civil::DateTime,
     tz::{Offset, TimeZone},
 };
@@ -95,9 +95,15 @@ impl Options {
         Some((first - ZONE_MS - LONGEST_MS, last + ZONE_MS))
     }
 
+    /// What a clock that ran right would have shown. A zone's offset depends on
+    /// the date, so the error comes off before a zone is applied.
+    fn wall(&self, photo: &Photo) -> Option<DateTime> {
+        let fast = SignedDuration::from_millis(self.fast_ms);
+        photo.wall.checked_sub(fast).ok()
+    }
+
     fn instant(&self, clock: &Clock, photo: &Photo, walk: &Walk) -> Option<i64> {
-        let at = clock.instant(photo.wall, photo.offset, walk.offset, &self.home)?;
-        Some(at - self.fast_ms)
+        clock.instant(self.wall(photo)?, photo.offset, walk.offset, &self.home)
     }
 
     fn during(&self, clock: &Clock, photo: &Photo, walk: &Walk) -> bool {
@@ -163,7 +169,8 @@ impl Options {
         }
         let likely = likeliest.cloned().into_iter().chain(Clock::LIKELY);
         let likely: Vec<_> = likely.map(fits).collect();
-        let year = taken.first().map_or(1970, |i| photos[*i].wall.year());
+        let first = taken.first().and_then(|i| self.wall(&photos[*i]));
+        let year = first.map_or(1970, DateTime::year);
         let unchanged = Clock::unchanged(&self.home, year);
         let unchanged: Vec<_> = unchanged.into_iter().map(fits).collect();
         let Some((clock, count)) = most(&likely).or_else(|| most(&unchanged)) else {
@@ -660,6 +667,19 @@ mod tests {
             "{}",
             outcome.summary
         );
+    }
+
+    #[test]
+    fn a_zone_is_applied_to_the_date_a_wrong_clock_should_have_shown() {
+        // British summer time, on a camera that thought it was January.
+        let walks = [walk("2025-10-25T11:29:00Z", 37, 1)];
+        let options = Options {
+            clock: Some(Clock::Home),
+            fast_ms: -9400 * 24 * 60 * MINUTE,
+            ..london()
+        };
+        let outcome = run(&photos(&["2000-01-30T12:39:00"]), &walks, &options);
+        assert_eq!(minutes(&outcome), [10]);
     }
 
     #[test]
