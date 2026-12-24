@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.0
+
+### Added
+
+- **Releases have the command built for Linux.** Static binaries for x86-64 and arm64 are attached to each, which run on any distribution and bring their own time zones. A release no longer waits for a Mac: the plug-in and the macOS command are added when they are built, and the release is then marked as the latest.
+- **Shells can complete the command.** `photowalker completions zsh` prints the completions, for bash, fish, elvish and PowerShell too.
+- **A wrong camera clock is easier to put right.** `--clock` takes a time zone, such as `Europe/London`, and `--fast` takes `1h7m` or `-2d` as well as seconds.
+
+### Changed
+
+- **A walk is read from Strava once.** It is kept for a week, so a dry run and the real one use one request between them, and a run stopped by Strava's limit carries on where it left off. Disconnecting deletes the walks kept.
+- **Tagging on a camera's card is much quicker.** A DNG, a TIFF, or a JPEG from a camera that leaves room in its metadata has only the location written to it, a few hundred bytes, where the whole photo was read twice and written twice. Other JPEGs are read and written once.
+- **`photowalker tag` leaves a camera's photos alone when its clock is in doubt.** It does so if another reading of the clock fits as many of them as the one chosen, or more, if the choice goes against a time zone the camera recorded, or if only a clock an hour out fits any, and it gives the options to choose from. It used to say so and write the locations anyway.
+- **Each camera's clock is read from its own photos.** Those from a phone and from a camera left on another time can be tagged together. `photowalker tag --camera X-T4` keeps to one camera's.
+
+### Fixed
+
+- **A tagged JPEG keeps its creation date.** It became the time of tagging, which changed the order of photos sorted by it.
+- **Metadata with a damaged entry stays readable.** The entry could be moved to the front, where some programs then ignored all of the photo's metadata.
+- **JPEGs from recent Nikon and Fujifilm cameras can be tagged.** These cameras fill their metadata up to the longest a JPEG allows, and were refused with "it has no room for a location". The location now goes in the filler.
+- **`--fast` allows for summer time on the right date.** It was worked out from the date the camera showed, so an error that crossed a clock change put photos an hour out.
+- **A second run no longer reads the clock from the leftovers of the first.** With only the photos away from the walk to go by, it could find a clock that put them on it.
+- **A camera that missed the end of summer time is noticed in photos from both sides of it.** Those from after the change were left out without a word.
+
 ## 0.0.1
 
 ### Added
