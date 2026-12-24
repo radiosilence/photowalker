@@ -7,10 +7,10 @@ version = "0.0.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/radiosilence/photowalker"
-publish = false
+readme = "README.md"
 
 [workspace.dependencies]
-photowalker-core = { path = "crates/photowalker-core" }
+photowalker-core = { path = "crates/photowalker-core", version = "0.0.0" }
 
 jiff = "1.1.1"
 

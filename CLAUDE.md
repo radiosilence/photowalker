@@ -14,7 +14,7 @@ Geotags photos from walks on Strava or in GPX, TCX and FIT files, as a Lightroom
 
 ## Releasing
 
-`mise run release patch|minor|major` (or the Release workflow) opens the release PR; merging it is the release. It needs the `RELEASE_TOKEN` secret and the five signing secrets the `plugin` job names. Main carries 0.0.0 until the first release, and 0.0.0 is never published.
+`mise run release patch|minor|major` (or the Release workflow) opens the release PR; merging it is the release: CI publishes `photowalker-core` and `photowalker` to crates.io, then the GitHub release. crates.io's trusted publishing needs a crate to exist, so the first version of each is published by hand (`cargo publish -p photowalker-core -p photowalker`, from the release's commit) and the failed job re-run; then each crate gets a trusted publisher in its crates.io settings, repository `radiosilence/photowalker` and workflow `ci-cd.yml`, or the next release fails. It needs the `RELEASE_TOKEN` secret and the five signing secrets the `plugin` job names. Main carries 0.0.0 until the first release, and 0.0.0 is never published.
 
 photowalker-auth has a version of its own, in its `Cargo.toml`, its `package.json` and `APP_VERSION`, which a test compares. Move all three in the pull request that changes it: merging releases that version, and jaritanet's updater then deploys it.
 

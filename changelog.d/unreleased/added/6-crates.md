@@ -1,0 +1,1 @@
+- **photowalker is on crates.io.** `cargo install photowalker` installs the command, and `photowalker-core` is the library that places the photos.

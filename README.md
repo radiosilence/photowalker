@@ -11,7 +11,7 @@ The plug-in needs **Lightroom Classic** on macOS. The cloud Lightroom (once call
 1. **Install the plug-in.** `mise run plugin:install` builds it and puts it where Lightroom Classic finds it. Or download `photowalker.lrplugin.zip` from a release, unzip it somewhere it can stay, and add it in **File > Plug-in Manager**.
 2. **Connect Strava**, unless you will only use track files. In **File > Plug-in Manager > Photowalker**, press **Connect** and sign in, or run `photowalker connect` at a terminal. Leave the box for private activities ticked: it also lets the plug-in see the parts of a walk that a privacy zone hides.
 
-Until Strava has reviewed photowalker's app, it lets ten people sign in. If Strava turns you away, or you would rather not go through [the service](crates/photowalker-auth/README.md) that holds the app's secret, use an app of your own: create one at [strava.com/settings/api](https://www.strava.com/settings/api), which needs a Strava subscription, with `127.0.0.1` as its **Authorization Callback Domain**, and run `photowalker connect --own-app` [at a terminal](#at-a-terminal), which asks for its ID and secret. The plug-in then uses that sign-in too, and has the same program inside it: `photowalker.lrplugin/photowalker`.
+Until Strava has reviewed photowalker's app, it lets ten people sign in. If Strava turns you away, or you would rather not go through [the service](https://github.com/radiosilence/photowalker/blob/main/crates/photowalker-auth/README.md) that holds the app's secret, use an app of your own: create one at [strava.com/settings/api](https://www.strava.com/settings/api), which needs a Strava subscription, with `127.0.0.1` as its **Authorization Callback Domain**, and run `photowalker connect --own-app` [at a terminal](#at-a-terminal), which asks for its ID and secret. The plug-in then uses that sign-in too, and has the same program inside it: `photowalker.lrplugin/photowalker`.
 
 If your Garmin does not reach Strava yet, link the two in Garmin Connect's settings, under connected apps.
 
@@ -36,7 +36,7 @@ Between two recorded points, on the line between them. Up to five minutes before
 
 ## At a terminal
 
-`mise run cli:install` puts `photowalker` in Cargo's bin directory, on Linux too; a release has it for macOS as `photowalker-macos.tar.gz`.
+`cargo install photowalker` installs the command, on macOS and Linux, or `mise use -g cargo:photowalker` with mise. A release has it built for macOS as `photowalker-macos.tar.gz`, and `mise run cli:install` builds it from a checkout.
 
 ```sh
 photowalker tag ~/Pictures/cairo                      # walks from Strava
@@ -61,7 +61,7 @@ A camera's card can be tagged before importing from it. Lightroom reads location
 |---|---|
 | `crates/photowalker-core` | Everything that decides, with no I/O: `track.rs` and `trackfile.rs` (where someone was), `clock.rs` and `matching.rs` (which walk a photo is on), `photo/` (reading and writing a photo's metadata) |
 | `crates/photowalker` | The command. `walks.rs` gets walks from Strava (`strava.rs`, `connect.rs`, `credentials.rs`) or files; `tag.rs` and `files.rs` are the terminal's side, `lightroom.rs` the plug-in's |
-| `crates/photowalker-auth` | The service that signs users in to Strava, holding the shared app's secret, and the Pulumi package that deploys it. Its [README](crates/photowalker-auth/README.md) has the rest |
+| `crates/photowalker-auth` | The service that signs users in to Strava, holding the shared app's secret, and the Pulumi package that deploys it. Its [README](https://github.com/radiosilence/photowalker/blob/main/crates/photowalker-auth/README.md) has the rest |
 | `lightroom/photowalker.lrplugin` | The plug-in: menus, dialogs and writing to the catalogue |
 | `crates/photowalker/tests` | The command and the plug-in's Lua against a stand-in for Strava |
 

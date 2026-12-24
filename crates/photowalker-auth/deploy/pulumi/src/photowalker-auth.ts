@@ -20,6 +20,12 @@ export type PhotowalkerAuthConf = {
   clientId: pulumi.Input<string>;
   clientSecret: pulumi.Input<string>;
   nodeSelector?: Record<string, string>;
+  /**
+   * Which nodes may hold the secret. A node can change its own labels but not
+   * its name, so where one of them is less trusted, match `metadata.name` here
+   * rather than a label in `nodeSelector`.
+   */
+  affinity?: k8s.types.input.core.v1.Affinity;
 };
 
 /**
@@ -74,6 +80,7 @@ export function createPhotowalkerAuth(
           },
           spec: {
             nodeSelector: conf.nodeSelector,
+            affinity: conf.affinity,
             // Its Services would only add variables nothing reads.
             enableServiceLinks: false,
             automountServiceAccountToken: false,
