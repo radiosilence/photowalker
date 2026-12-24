@@ -287,7 +287,7 @@ impl Strava {
         ) {
             match app {
                 Some(_) => bail!(
-                    "Strava refused the sign-in; check the client ID and secret, and connect again"
+                    "Strava refused the sign-in; check the client ID and secret, and run photowalker connect --own-app again"
                 ),
                 None => bail!("Strava refused the sign-in; connect again"),
             }
@@ -295,18 +295,22 @@ impl Strava {
         parse(checked(answer)?)
     }
 
-    /// Asks the service, whose own failures are told apart from Strava's
-    /// answers, which it passes on.
+    /// Asks the service. It passes Strava's answers on as they came, so a
+    /// limit or a failure can be either's.
     fn served(&self, request: RequestBuilder) -> Result<Response> {
         let answer = request
             .send()
             .context("cannot reach photowalker's sign-in service")?;
         match answer.status() {
             StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
-                bail!("photowalker's sign-in service is busy; try again in a minute")
+                bail!(
+                    "Strava, or photowalker's sign-in service, is taking no more requests for now; try again in a quarter of an hour"
+                )
             }
             status if status.is_server_error() || status == StatusCode::NOT_FOUND => {
-                bail!("photowalker's sign-in service is not working ({status}); try again later")
+                bail!(
+                    "Strava, or photowalker's sign-in service, is not working ({status}); try again later"
+                )
             }
             _ => Ok(answer),
         }

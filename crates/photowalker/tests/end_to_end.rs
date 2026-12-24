@@ -92,6 +92,12 @@ fn respond(request: &str) -> (&'static str, Value) {
     if request.starts_with("GET /service/client") {
         return ("200 OK", json!({"client_id": "34"}));
     }
+    if request.contains("code=busy") {
+        return (
+            "429 Too Many Requests",
+            json!({"message": "Rate Limit Exceeded"}),
+        );
+    }
     if request.contains("code=down") {
         return (
             "502 Bad Gateway",
@@ -305,7 +311,8 @@ fn a_sign_in_refused_or_without_private_walks_is_not_kept() {
         (false, "error=access_denied", "access_denied"),
         (false, "code=unticked", "leave that box ticked"),
         (false, "code=bad", "refused the sign-in; connect again"),
-        (false, "code=down", "sign-in service is not working"),
+        (false, "code=busy", "try again in a quarter of an hour"),
+        (false, "code=down", "is not working (502"),
         (true, "code=bad", "check the client ID and secret"),
     ] {
         let (result, page) = sign_in(&home, &strava, own, query);
@@ -750,6 +757,25 @@ fn the_plug_in_passes_on_why_it_failed() {
     lua.load("press('Disconnect', {})").exec().expect("press");
     let shown: String = lua.load("return shown[#shown]").eval().expect("shown");
     assert!(shown.contains("remove it at strava.com"), "{shown}");
+}
+
+/// As far as the service, which is not there: any further and it would open a
+/// browser.
+#[test]
+fn the_panel_connects() {
+    let gone = Strava {
+        url: "http://127.0.0.1:1".into(),
+        requests: Arc::default(),
+    };
+    let home = Home::new();
+    let lua = lightroom(&home, &gone, "{}", "{}");
+    let status: String = lua
+        .load("return press('Connect', {})")
+        .eval()
+        .expect("press");
+    assert_eq!(status, "Not connected");
+    let shown: String = lua.load("return shown[#shown]").eval().expect("shown");
+    assert!(shown.contains("cannot reach photowalker's"), "{shown}");
 }
 
 #[test]
