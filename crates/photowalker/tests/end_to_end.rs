@@ -480,6 +480,17 @@ fn photo(offset: &str) -> Vec<u8> {
     file
 }
 
+/// Gives `photo` a first directory that names the camera.
+fn by(camera: &str, mut photo: Vec<u8>) -> Vec<u8> {
+    let exif = photo[10..22].to_vec();
+    photo[4..8].copy_from_slice(&256_u32.to_be_bytes());
+    let length = u32::try_from(camera.len() + 1).expect("short");
+    photo.extend([0, 2, 1, 0x10, 0, 2]);
+    photo.extend([length, 256 + 30].map(u32::to_be_bytes).concat());
+    photo.extend([&exif[..], &[0; 4], camera.as_bytes(), &[0]].concat());
+    photo
+}
+
 fn jpeg(tiff: &[u8]) -> Vec<u8> {
     let length = u16::try_from(tiff.len() + 8).expect("small");
     [
@@ -646,31 +657,45 @@ fn tag_adds_to_a_dng_and_replaces_a_jpeg_that_keeps_what_the_disk_knew_of_it() {
 }
 
 #[test]
-fn tag_writes_nothing_while_a_clock_can_as_well_be_read_another_way() {
+fn tag_leaves_photos_alone_while_their_cameras_clock_is_in_doubt() {
     let (home, strava) = (Home::new(), Strava::start());
     let folder = home.0.path().join("photos");
     fs::create_dir(&folder).expect("folder");
     let track = home.0.path().join("walk.gpx");
     fs::write(&track, GPX).expect("track");
-    // One at the walk's local time and two an hour ahead of it, by a camera
-    // that records no zone.
-    for (name, hour) in [("1", b"09"), ("2", b"10"), ("3", b"10")] {
-        let mut raw = photo("\0\0\0\0\0\0");
+    // Neither camera records a zone. The phone is on the walk's local time, and
+    // so is the camera in one photo; in two it is an hour ahead.
+    for (name, camera, hour) in [
+        ("1", "GR III", b"09"),
+        ("2", "GR III", b"10"),
+        ("3", "GR III", b"10"),
+        ("4", "Phone", b"09"),
+    ] {
+        let mut raw = by(camera, photo("\0\0\0\0\0\0"));
         raw[67..69].copy_from_slice(hour);
         fs::write(folder.join(name).with_extension("arw"), raw).expect("raw");
     }
+    let placed = || {
+        let names = ["1", "2", "3", "4"].into_iter();
+        let placed = |name: &&str| folder.join(name).with_extension("xmp").exists();
+        names.filter(placed).collect::<Vec<_>>()
+    };
     let (folder_name, track) = (folder.to_str().expect("text"), track.to_str());
     let arguments = ["tag", folder_name, "--track", track.expect("text")];
-    let refused = home.run(&strava, &arguments, "").expect_err("in doubt");
+    let options = "1 photo is left alone, since the clock of GR III is in doubt. Try each of these with --dry-run, then the right one without it:\n  --camera 'GR III' --clock walk\n  --camera 'GR III' --clock walk --fast 1h";
+    let looked = home.run(&strava, &[&arguments[..], &["-n"]].concat(), "");
     assert!(
-        refused.contains("--clock walk\n") && refused.contains("--clock walk --fast 1h"),
-        "{refused}"
+        looked.as_ref().is_ok_and(|said| said.contains(options)),
+        "{looked:?}"
     );
-    let count = || fs::read_dir(&folder).expect("folder").count();
-    assert_eq!(count(), 3);
-    let told = [&arguments[..], &["--clock", "walk", "--fast", "1h"]].concat();
-    home.run(&strava, &told, "").expect("tag");
-    assert_eq!(count(), 5);
+    assert!(placed().is_empty());
+    let refused = home.run(&strava, &arguments, "").expect_err("in doubt");
+    assert!(refused.contains(options), "{refused}");
+    assert_eq!(placed(), ["4"]);
+    let told = ["--camera", "gr iii", "--clock", "walk", "--fast", "1h"];
+    home.run(&strava, &[&arguments[..], &told].concat(), "")
+        .expect("tag");
+    assert_eq!(placed(), ["2", "3", "4"]);
 }
 
 #[test]

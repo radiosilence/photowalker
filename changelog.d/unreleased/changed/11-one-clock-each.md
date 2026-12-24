@@ -1,1 +1,1 @@
-- **Each camera's clock is read by itself** where its photos settle it, and as the others' where they do not. Photos from a phone and a camera left on another time can be tagged together.
+- **Each camera's clock is read from its own photos.** Those from a phone and from a camera left on another time can be tagged together. `photowalker tag --camera X-T4` keeps to one camera's.

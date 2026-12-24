@@ -1,1 +1,1 @@
-- **`photowalker tag` writes nothing when the clock is in doubt.** If another reading of it fits as many photos as the one chosen, or more, it stops and gives the options for each. It used to say so and write the locations anyway.
+- **`photowalker tag` leaves a camera's photos alone when its clock is in doubt.** It does so if another reading of the clock fits as many of them as the one chosen, or more, or if only a clock an hour out fits any, and it gives the options to choose from. It used to say so and write the locations anyway.

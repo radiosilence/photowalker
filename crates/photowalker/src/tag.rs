@@ -4,7 +4,10 @@ use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use clap::Args;
-use photowalker_core::{matching::Photo, photo::Taken};
+use photowalker_core::{
+    matching::{Doubt, Photo},
+    photo::Taken,
+};
 use rayon::prelude::*;
 
 use crate::{files, walks::Matching};
@@ -16,6 +19,9 @@ pub struct Tag {
     paths: Vec<PathBuf>,
     #[command(flatten)]
     matching: Matching,
+    /// Only photos by this camera, as when its clock differs from the others'
+    #[arg(long, value_name = "MODEL")]
+    camera: Option<String>,
     /// Also replace locations that photos already have
     #[arg(long)]
     replace: bool,
@@ -44,6 +50,14 @@ impl Tag {
                     continue;
                 }
             };
+            if let Some(wanted) = &self.camera
+                && !camera
+                    .as_deref()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case(wanted)
+            {
+                continue;
+            }
             let settled = settled && !self.replace;
             located += usize::from(settled);
             match wall {
@@ -59,31 +73,29 @@ impl Tag {
                 None => undated += usize::from(!settled),
             }
         }
+        let mut in_doubt = Vec::new();
         if photos.iter().any(|(_, photo)| !photo.settled) {
             let (paths, photos): (Vec<_>, Vec<_>) = photos.into_iter().unzip();
             let outcome = self.matching.place(&photos)?;
             println!("{}", outcome.summary);
-            if !self.dry_run && !outcome.doubts.is_empty() {
-                let doubts = outcome
-                    .doubts
-                    .iter()
-                    .map(|[used, other]| format!("  {used}\n  {other}"));
-                bail!(
-                    "Nothing was written, since the clock can as well be read another way. Look at some photos with --dry-run, then say which it was:\n{}",
-                    doubts.collect::<Vec<_>>().join(
-                        "\nand for another camera, whose photos then need a run of their own:\n"
-                    )
-                );
-            }
+            let several = photos.iter().any(|photo| photo.camera != photos[0].camera);
+            in_doubt.extend(outcome.doubts.iter().map(|doubt| about(doubt, several)));
             if self.dry_run {
                 for (photo, place) in &outcome.placed {
                     let path = paths[*photo].display();
                     println!("{path}\t{:.7}\t{:.7}", place.latitude, place.longitude);
                 }
             } else {
+                let held = |photo| {
+                    outcome
+                        .doubts
+                        .iter()
+                        .any(|doubt| doubt.photos.contains(photo))
+                };
                 let written: Vec<_> = outcome
                     .placed
                     .par_iter()
+                    .filter(|(photo, _)| !held(photo))
                     .map(|(photo, place)| (paths[*photo], files::write(paths[*photo], *place)))
                     .collect();
                 for (path, written) in written {
@@ -107,9 +119,75 @@ impl Tag {
         if paths.is_empty() {
             println!("No photos there.");
         }
+        if self.dry_run {
+            for doubt in in_doubt.drain(..) {
+                println!("{doubt}");
+            }
+        }
         if !failures.is_empty() {
-            bail!("{} failed:\n{}", failures.len(), failures.join("\n"));
+            in_doubt.push(format!(
+                "{} failed:\n{}",
+                failures.len(),
+                failures.join("\n")
+            ));
+        }
+        if !in_doubt.is_empty() {
+            bail!(in_doubt.join("\n"));
         }
         Ok(())
+    }
+}
+
+/// `several`: there are other cameras, which the options must leave alone.
+fn about(doubt: &Doubt, several: bool) -> String {
+    let count = doubt.photos.len();
+    let camera = doubt.camera.as_deref().unwrap_or_default();
+    let only = if several {
+        format!("--camera {} ", quoted(camera))
+    } else {
+        String::new()
+    };
+    let options = doubt.options.iter();
+    let options: String = options.map(|way| format!("\n  {only}{way}")).collect();
+    format!(
+        "{count} {} left alone, since the clock of {} is in doubt. Try {}:{options}",
+        if count == 1 { "photo is" } else { "photos are" },
+        if camera.is_empty() {
+            "the camera"
+        } else {
+            camera
+        },
+        if doubt.options.len() == 1 {
+            "this with --dry-run, then without it if the places are right"
+        } else {
+            "each of these with --dry-run, then the right one without it"
+        },
+    )
+}
+
+/// As a shell takes it. The name comes from the photo, so it could hold
+/// anything.
+fn quoted(name: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    if !name.is_empty() && !name.starts_with('-') && name.chars().all(plain) {
+        return name.into();
+    }
+    format!("'{}'", name.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cameras_name_is_safe_to_paste_into_a_shell() {
+        for (name, safe) in [
+            ("X-T4", "X-T4"),
+            ("Canon EOS 40D", "'Canon EOS 40D'"),
+            ("a'; rm b", r"'a'\''; rm b'"),
+            ("", "''"),
+        ] {
+            assert_eq!(quoted(name), safe);
+        }
     }
 }

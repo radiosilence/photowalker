@@ -106,9 +106,11 @@ fn cr3(photo: &mut (impl Read + Seek)) -> Result<Taken, Error> {
     }
     let mut taken = Taken::default();
     if let Some((base, _)) = find(photo, canon.0 + 16, canon.1, *b"CMT1")? {
-        let block = Block::open(photo, base)?;
-        let (first, _) = block.first(photo)?;
-        taken.camera = block.text(photo, &first, MODEL);
+        // Not knowing the camera is no reason to refuse its photo.
+        taken.camera = Block::open(photo, base).ok().and_then(|block| {
+            let (first, _) = block.first(photo).ok()?;
+            block.text(photo, &first, MODEL)
+        });
     }
     if let Some((base, _)) = find(photo, canon.0 + 16, canon.1, *b"CMT2")? {
         let block = Block::open(photo, base)?;
@@ -167,9 +169,15 @@ fn heic(photo: impl Read + Seek) -> Result<Taken, Error> {
     Ok(Taken {
         wall: time.and_then(wall),
         offset,
-        camera: exif
-            .get(ExifTag::Model)
-            .and_then(|model| Some(model.as_str()?.trim().to_owned())),
+        camera: exif.get(ExifTag::Model).and_then(|model| {
+            Some(
+                model
+                    .as_str()?
+                    .replace(char::is_control, "")
+                    .trim()
+                    .to_owned(),
+            )
+        }),
         located: exif
             .gps_info()
             .and_then(|gps| gps.latitude_decimal())
@@ -284,8 +292,10 @@ impl Block {
                 .read_to_end(&mut bytes)
                 .ok()?;
         }
-        let text = String::from_utf8_lossy(&bytes);
-        let text = text.trim_matches(['\0', ' ']);
+        // What follows the first NUL is left over from something else.
+        let text = bytes.split(|byte| *byte == 0).next()?;
+        let text = String::from_utf8_lossy(text).replace(char::is_control, "");
+        let text = text.trim();
         (!text.is_empty()).then(|| text.to_owned())
     }
 

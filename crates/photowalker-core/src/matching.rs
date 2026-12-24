@@ -64,9 +64,18 @@ pub struct Outcome {
     /// Each photo's place, by its position in what was asked about.
     pub placed: Vec<(usize, Place)>,
     pub summary: String,
-    /// Where another reading of a clock fits as many photos as the one used, or
-    /// more: what to say at a terminal for the one, and for the other.
-    pub doubts: Vec<[String; 2]>,
+    pub doubts: Vec<Doubt>,
+}
+
+/// A camera whose photos leave its clock open. Its places are only a guess.
+#[derive(Debug, PartialEq)]
+pub struct Doubt {
+    pub camera: Option<String>,
+    /// Those of its photos that were placed.
+    pub photos: Vec<usize>,
+    /// What to say at a terminal for each way to read the clock, the one used
+    /// first.
+    pub options: Vec<String>,
 }
 
 /// How a camera's clock was read.
@@ -78,20 +87,20 @@ struct Reading {
     /// The other setting it could have been, with how many photos that puts on
     /// a walk.
     rival: Option<(Clock, usize)>,
-    /// Nothing says it was not the rival.
-    open: bool,
+    doubted: bool,
 }
 
 impl Options {
-    /// The instants between which a walk with any of these photos on it
-    /// started.
+    /// The instants between which a walk with any of the photos to place on it
+    /// started. The others can go back years.
     pub fn window(&self, photos: &[Photo]) -> Option<(i64, i64)> {
+        let photos = || photos.iter().filter(|photo| !photo.settled);
         let utc = |photo: &Photo| {
             let stamp = Offset::UTC.to_timestamp(photo.wall).ok()?;
             Some(stamp.as_millisecond() - self.fast_ms)
         };
-        let first = photos.iter().filter_map(utc).min()?;
-        let last = photos.iter().filter_map(utc).max()?;
+        let first = photos().filter_map(utc).min()?;
+        let last = photos().filter_map(utc).max()?;
         Some((first - ZONE_MS - LONGEST_MS, last + ZONE_MS))
     }
 
@@ -112,69 +121,59 @@ impl Options {
     }
 
     /// Reads the clock of each camera with a photo to place, from all of its
-    /// photos. One that took a few says little by itself, so where they fit
-    /// equally well it is read as all the cameras together are.
+    /// photos and no other's: a phone moves to local time by itself, and says
+    /// nothing about the camera beside it.
     fn readings(&self, photos: &[Photo], walks: &[Walk]) -> Vec<Reading> {
         let mut cameras = BTreeMap::<_, Vec<usize>>::new();
         for (i, photo) in photos.iter().enumerate() {
             cameras.entry(&photo.camera).or_default().push(i);
         }
-        cameras.retain(|_, taken| taken.iter().any(|i| !photos[*i].settled));
-        let all: Vec<_> = cameras.values().flatten().copied().collect();
-        let (together, fits, rival) = self.clock(photos, &all, walks, None);
-        let tied = rival.filter(|(_, others)| *others >= fits);
         cameras
             .into_iter()
-            .map(|(camera, taken)| {
-                let (clock, fits, rival) = self.clock(photos, &taken, walks, Some(&together));
-                // As good a fit is no doubt where the other cameras settle it.
-                let open = rival.as_ref().is_some_and(|(rival, others)| {
-                    *others > fits
-                        || *others == fits && tied.as_ref().is_some_and(|(tied, _)| tied == rival)
-                });
-                Reading {
-                    camera: camera.clone(),
-                    photos: taken,
-                    clock,
-                    fits,
-                    rival,
-                    open,
-                }
-            })
+            .filter(|(_, taken)| taken.iter().any(|i| !photos[*i].settled))
+            .map(|(camera, taken)| self.reading(camera.clone(), taken, photos, walks))
             .collect()
     }
 
-    /// The camera's clock with how many photos it puts on a walk and, when it
-    /// is in doubt, the other setting it could have been with the same.
-    ///
     /// The choice is by count, and photos taken off the walk are counted too,
     /// so they can outvote those on it. Any other likely setting that puts a
     /// photo somewhere else is therefore named, and a clock that missed the
     /// change to or from summer time when it fits more than the one chosen.
-    fn clock(
+    ///
+    /// The clock is in doubt when another setting fits as many, and when only
+    /// one that is an hour out fits any: photos taken an hour after the walk
+    /// look the same.
+    fn reading(
         &self,
+        camera: Option<String>,
+        taken: Vec<usize>,
         photos: &[Photo],
-        taken: &[usize],
         walks: &[Walk],
-        likeliest: Option<&Clock>,
-    ) -> (Clock, usize, Option<(Clock, usize)>) {
+    ) -> Reading {
         let fits = |clock: Clock| {
             let on_any = |i: &&usize| walks.iter().any(|w| self.during(&clock, &photos[**i], w));
             let count = taken.iter().filter(on_any).count();
             (clock, count)
         };
+        let read = |(clock, fits), rival, doubted| Reading {
+            camera,
+            photos: taken.clone(),
+            clock,
+            fits,
+            rival,
+            doubted,
+        };
         if let Some(clock) = &self.clock {
-            let (clock, count) = fits(clock.clone());
-            return (clock, count, None);
+            return read(fits(clock.clone()), None, false);
         }
-        let likely = likeliest.cloned().into_iter().chain(Clock::LIKELY);
-        let likely: Vec<_> = likely.map(fits).collect();
+        let likely = Clock::LIKELY.map(fits);
         let first = taken.first().and_then(|i| self.wall(&photos[*i]));
         let year = first.map_or(1970, DateTime::year);
         let unchanged = Clock::unchanged(&self.home, year);
         let unchanged: Vec<_> = unchanged.into_iter().map(fits).collect();
+        let hour_out = most(&likely).is_none();
         let Some((clock, count)) = most(&likely).or_else(|| most(&unchanged)) else {
-            return (Clock::Walk(0), 0, None);
+            return read((Clock::Walk(0), 0), None, false);
         };
         let elsewhere = |rival: &Clock| {
             taken.iter().map(|i| &photos[*i]).any(|photo| {
@@ -184,12 +183,17 @@ impl Options {
                 })
             })
         };
+        let unchanged = unchanged
+            .into_iter()
+            .filter(|(_, others)| *others > count || hour_out && *others == count);
         let rivals: Vec<_> = likely
             .into_iter()
-            .chain(unchanged.into_iter().filter(|(_, more)| *more > count))
+            .chain(unchanged)
             .filter(|(rival, _)| *rival != clock && elsewhere(rival))
             .collect();
-        (clock, count, most(&rivals))
+        let rival = most(&rivals);
+        let doubted = hour_out || rival.as_ref().is_some_and(|(_, others)| *others >= count);
+        read((clock, count), rival, doubted)
     }
 }
 
@@ -291,16 +295,22 @@ pub fn place<E: Display>(
             count(failed, "walk")
         );
     }
-    let mut doubts: Vec<_> = readings
-        .iter()
-        .filter(|reading| reading.open)
+    let doubts = readings
+        .into_iter()
+        .filter(|reading| reading.doubted)
         .filter_map(|reading| {
-            let (rival, _) = reading.rival.as_ref()?;
-            Some([&reading.clock, rival].map(|clock| clock.said(options.fast_ms)))
+            let its =
+                |(photo, _): &(usize, Place)| reading.photos.contains(photo).then_some(*photo);
+            let photos: Vec<_> = placed.iter().filter_map(its).collect();
+            let ways = [Some(reading.clock), reading.rival.map(|(rival, _)| rival)];
+            let ways = ways.iter().flatten();
+            (!photos.is_empty()).then(|| Doubt {
+                camera: reading.camera,
+                photos,
+                options: ways.map(|clock| clock.said(options.fast_ms)).collect(),
+            })
         })
         .collect();
-    doubts.sort();
-    doubts.dedup();
     Ok(Outcome {
         placed,
         summary,
@@ -475,6 +485,15 @@ mod tests {
         }
     }
 
+    /// The options for each clock in doubt.
+    fn doubts(outcome: &Outcome) -> Vec<Vec<&str>> {
+        outcome
+            .doubts
+            .iter()
+            .map(|doubt| doubt.options.iter().map(String::as_str).collect())
+            .collect()
+    }
+
     fn minutes(outcome: &Outcome) -> Vec<i64> {
         let minute = |(_, place): &(usize, Place)| ((place.latitude - 30.0) * 1000.0).round();
         outcome.placed.iter().map(|p| minute(p) as i64).collect()
@@ -527,7 +546,7 @@ mod tests {
         let walks = [walk("2026-12-15T06:00:00Z", 360, 2)];
         let outcome = run(&photos(&["2026-12-15T09:00:00"]), &walks, &london());
         assert!(outcome.summary.contains("It could also be"));
-        assert_eq!(outcome.doubts, [["--clock walk", "--clock home"]]);
+        assert_eq!(doubts(&outcome), [["--clock walk", "--clock home"]]);
     }
 
     #[test]
@@ -608,7 +627,7 @@ mod tests {
             "{}",
             outcome.summary
         );
-        assert_eq!(outcome.doubts, [["--clock walk", "--clock +00:00"]]);
+        assert_eq!(doubts(&outcome), [["--clock walk", "--clock +00:00"]]);
     }
 
     #[test]
@@ -621,7 +640,7 @@ mod tests {
         let taken = photos(&["2025-10-25T12:39:00", "2025-10-26T13:09:00"]);
         let outcome = run(&taken, &walks, &london());
         assert_eq!(minutes(&outcome), [10]);
-        assert_eq!(outcome.doubts, [["--clock walk", "--clock +01:00"]]);
+        assert_eq!(doubts(&outcome), [["--clock walk", "--clock +01:00"]]);
         let options = Options {
             clock: Clock::parse("+01:00").expect("clock"),
             ..london()
@@ -683,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn a_camera_whose_photos_do_not_settle_it_is_read_as_the_rest() {
+    fn a_camera_whose_photos_do_not_settle_its_clock_is_in_doubt_whatever_the_rest_say() {
         // One photo that is on the walk either way, and two only by home's time.
         let walks = [walk("2026-12-15T06:00:00Z", 360, 2)];
         let mut taken = photos(&[
@@ -695,15 +714,25 @@ mod tests {
             photo.camera = Some(camera.into());
         }
         let outcome = run(&taken, &walks, &london());
-        assert_eq!(minutes(&outcome), [180, 30, 60]);
-        assert!(outcome.doubts.is_empty());
-        assert!(
-            outcome
-                .summary
-                .contains("Camera clock read as home's time zone. It could also be the walk's local time, which fits 1 photo,"),
-            "{}",
-            outcome.summary
-        );
+        let doubt = Doubt {
+            camera: Some("GR".into()),
+            photos: vec![0],
+            options: vec!["--clock walk".into(), "--clock home".into()],
+        };
+        assert_eq!(outcome.doubts, [doubt]);
+        taken[0].settled = true;
+        assert!(run(&taken, &walks, &london()).doubts.is_empty());
+    }
+
+    #[test]
+    fn a_clock_an_hour_out_is_in_doubt_when_only_that_fits() {
+        // An hour after the walk ended, by a camera that was right or by one
+        // still on summer time.
+        let walks = [walk("2026-12-01T12:00:00Z", 60, 0)];
+        let taken = photos(&["2026-12-01T13:30:00", "2026-12-01T13:40:00"]);
+        let outcome = run(&taken, &walks, &london());
+        assert_eq!(minutes(&outcome), [30, 40]);
+        assert_eq!(doubts(&outcome), [["--clock +01:00"]]);
     }
 
     #[test]
@@ -733,10 +762,12 @@ mod tests {
             fast_ms: -day,
             ..london()
         };
-        let photos = photos(&["2026-07-10T13:00:00"]);
+        let mut photos = photos(&["2026-07-10T13:00:00", "2016-07-10T13:00:00"]);
+        photos[1].settled = true;
         let (after, before) = options.window(&photos).expect("window");
         let start = walk("2026-07-11T11:30:00Z", 60, 1).start;
         assert!((after..before).contains(&start));
+        assert!(before - after < 5 * day);
     }
 
     #[test]
