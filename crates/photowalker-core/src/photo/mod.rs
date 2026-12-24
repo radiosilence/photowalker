@@ -66,12 +66,14 @@ pub fn home(extension: &str) -> Option<Home> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Taken {
     /// What the camera's clock showed.
     pub wall: Option<DateTime>,
     /// The time zone the camera recorded, which newer ones do.
     pub offset: Option<Offset>,
+    /// The camera's model.
+    pub camera: Option<String>,
     /// Whether it already has a place.
     pub located: bool,
 }
@@ -314,6 +316,25 @@ mod tests {
             .expect("again");
             assert!((gps(&again).0 - 1.0).abs() < 1e-7);
         }
+    }
+
+    #[test]
+    fn a_photo_says_which_camera_took_it() {
+        // A new first directory at 100, with the model and the old one's entry.
+        let mut file = tiff_file(false);
+        let exif = file[10..22].to_vec();
+        file[4..8].copy_from_slice(&100_u32.to_le_bytes());
+        file.truncate(100);
+        file.extend([2, 0, 0x10, 1, 2, 0, 29, 0, 0, 0, 130, 0, 0, 0]);
+        file.extend(exif);
+        file.extend([0; 4]);
+        file.extend(b"RICOH IMAGING COMPANY GR III\0");
+        let taken = read(Cursor::new(file)).expect("read");
+        assert_eq!(
+            taken.camera.as_deref(),
+            Some("RICOH IMAGING COMPANY GR III")
+        );
+        assert!(taken.wall.is_some());
     }
 
     #[test]

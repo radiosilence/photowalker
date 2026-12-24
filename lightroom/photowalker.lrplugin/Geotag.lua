@@ -76,14 +76,17 @@ end
 local function find(context, photos, metadata, settings, tracks)
 	local lines, kept = {}, 0
 	for index, photo in ipairs(photos) do
+		-- One that stays as it is goes without its index, since it still helps
+		-- to tell what the camera's clock was set to.
+		local id = index
 		if metadata[photo].gps and not settings.replace then
 			kept = kept + 1
-		else
-			local taken = metadata[photo].dateTimeOriginalISO8601 or ""
-			lines[#lines + 1] = index .. "\t" .. taken .. "\t" .. (metadata[photo].path or "") .. "\n"
+			id = ""
 		end
+		local taken = metadata[photo].dateTimeOriginalISO8601 or ""
+		lines[#lines + 1] = id .. "\t" .. taken .. "\t" .. (metadata[photo].path or "") .. "\n"
 	end
-	if #lines == 0 then
+	if kept == #photos then
 		return {}, "Every photo selected already has a location."
 	end
 

@@ -1,0 +1,1 @@
+- **A second run no longer reads the clock from the leftovers of the first.** With only the photos away from the walk to go by, it could find a clock that put them on it.

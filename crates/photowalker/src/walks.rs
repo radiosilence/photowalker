@@ -5,7 +5,7 @@ use std::{fs, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, SpanRelativeTo, tz::TimeZone};
 use photowalker_core::{
     clock::{Clock, UnknownClock},
     matching::{self, Options, Outcome, Photo, Walk},
@@ -27,14 +27,15 @@ pub struct Matching {
     /// A GPX, TCX or FIT file to use instead of Strava; can be repeated
     #[arg(long = "track", value_name = "FILE")]
     tracks: Vec<PathBuf>,
-    /// The camera's clock: auto, camera (the time zone each photo records),
-    /// walk (the walk's local time), home (home's time zone) or an offset such
-    /// as +02:00
+    /// What the camera's clock was set to: auto, camera (the time zone each
+    /// photo records), walk (the walk's local time), home (home's time zone),
+    /// a time zone such as Africa/Cairo or an offset such as +02:00
     #[arg(long, default_value = "auto", allow_hyphen_values = true, value_parser = clock)]
     clock: Setting,
-    /// How many seconds fast the camera's clock ran; negative for slow
-    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
-    fast: i32,
+    /// How fast the camera's clock ran, such as 1h or 2m30s, or in seconds;
+    /// negative for slow
+    #[arg(long, default_value = "0", allow_hyphen_values = true, value_parser = duration)]
+    fast: SignedDuration,
     /// Home's time zone, such as Europe/London [default: this computer's when
     /// Strava was first connected, or else now]
     #[arg(long, value_name = "ZONE", value_parser = zone)]
@@ -46,11 +47,21 @@ pub struct Matching {
 
 /// None is auto. Named, because clap would read an `Option` as a flag that
 /// may be left out.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Setting(Option<Clock>);
 
 fn clock(text: &str) -> Result<Setting, UnknownClock> {
     Clock::parse(text).map(Setting)
+}
+
+fn duration(text: &str) -> Result<SignedDuration, jiff::Error> {
+    match text.parse() {
+        Ok(seconds) => Ok(SignedDuration::from_secs(seconds)),
+        // A clock that lost its date can be days out.
+        Err(_) => text
+            .parse::<Span>()?
+            .to_duration(SpanRelativeTo::days_are_24_hours()),
+    }
 }
 
 fn zone(name: &str) -> Result<TimeZone, jiff::Error> {
@@ -65,8 +76,8 @@ fn saved_home() -> Option<TimeZone> {
 impl Matching {
     pub fn place(&self, photos: &[Photo]) -> Result<Outcome> {
         let options = Options {
-            clock: self.clock.0,
-            fast_ms: i64::from(self.fast) * 1000,
+            clock: self.clock.0.clone(),
+            fast_ms: i64::try_from(self.fast.as_millis())?,
             slack_ms: i64::from(self.slack) * 1000,
             home: self
                 .home
@@ -144,4 +155,25 @@ fn on_strava(photos: &[Photo], options: &Options) -> Result<Outcome> {
         }
         Ok(streams.track(walk.start))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn how_fast_a_clock_ran_is_said_in_seconds_or_in_words() {
+        let seconds = |text| duration(text).map(|out| out.as_secs()).ok();
+        for (text, out) in [
+            ("4033", 4033),
+            ("-90", -90),
+            ("1h7m13s", 4033),
+            ("-1h", -3600),
+            ("2d", 172_800),
+        ] {
+            assert_eq!(seconds(text), Some(out), "{text}");
+        }
+        assert_eq!(seconds("an hour"), None);
+        assert_eq!(seconds("1mo"), None);
+    }
 }

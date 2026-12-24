@@ -32,23 +32,49 @@ impl Tag {
         let mut photos = Vec::new();
         let (mut located, mut undated) = (0, 0);
         for (path, taken) in paths.iter().zip(read) {
-            match taken {
-                Err(error) => failures.push(format!("{}: {error:#}", path.display())),
-                Ok(Taken { located: true, .. }) if !self.replace => located += 1,
-                Ok(Taken { wall: None, .. }) => undated += 1,
-                Ok(Taken {
-                    wall: Some(wall),
-                    offset,
-                    ..
-                }) => {
-                    photos.push((path, Photo { wall, offset }));
+            let Taken {
+                wall,
+                offset,
+                camera,
+                located: settled,
+            } = match taken {
+                Ok(taken) => taken,
+                Err(error) => {
+                    failures.push(format!("{}: {error:#}", path.display()));
+                    continue;
                 }
+            };
+            let settled = settled && !self.replace;
+            located += usize::from(settled);
+            match wall {
+                Some(wall) => {
+                    let photo = Photo {
+                        wall,
+                        offset,
+                        camera,
+                        settled,
+                    };
+                    photos.push((path, photo));
+                }
+                None => undated += usize::from(!settled),
             }
         }
-        if !photos.is_empty() {
+        if photos.iter().any(|(_, photo)| !photo.settled) {
             let (paths, photos): (Vec<_>, Vec<_>) = photos.into_iter().unzip();
             let outcome = self.matching.place(&photos)?;
             println!("{}", outcome.summary);
+            if !self.dry_run && !outcome.doubts.is_empty() {
+                let doubts = outcome
+                    .doubts
+                    .iter()
+                    .map(|[used, other]| format!("  {used}\n  {other}"));
+                bail!(
+                    "Nothing was written: a clock fits more photos another way. Look at some with --dry-run, then say which it was:\n{}",
+                    doubts.collect::<Vec<_>>().join(
+                        "\nand for another camera, whose photos then need a run of their own:\n"
+                    )
+                );
+            }
             if self.dry_run {
                 for (photo, place) in &outcome.placed {
                     let path = paths[*photo].display();

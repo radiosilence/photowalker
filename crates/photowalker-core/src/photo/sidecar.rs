@@ -47,6 +47,7 @@ pub fn read(xmp: &str) -> Taken {
             .filter(|time| time.len() >= "2026-01-01T00:00:00".len())
             .and_then(|time| clock::wall(&time)),
         offset: None,
+        camera: None,
         located: has_place(xmp.as_bytes()),
     }
 }

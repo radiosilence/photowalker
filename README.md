@@ -26,9 +26,18 @@ Select the photos, then **Library > Plug-in Extras > Geotag from Strava**, or **
 
 ### The camera's clock
 
-Newer cameras record a time zone with each photo; older ones only what their clock showed, and abroad that may be local time or still home's. photowalker tries all three, uses the one that puts most photos on a walk, and says which it chose. Home is the computer's time zone when you first connected Strava, since a laptop abroad moves to local time by itself; `--home` sets it at a terminal. If none fits, it tries a clock that missed the change to or from summer time. A track file's local time comes from where it was recorded. A file that holds several days counts as several walks.
+Newer cameras record a time zone with each photo; older ones only what their clock showed, and abroad that may be local time or still home's. photowalker tries all three, uses the one that puts most photos on a walk, and says which it chose. Each camera's clock is read from that camera's photos, those that already have a location included. Home is the computer's time zone when you first connected Strava, since a laptop abroad moves to local time by itself; `--home` sets it at a terminal. If none fits, it tries a clock that missed the change to or from summer time. A track file's local time comes from where it was recorded. A file that holds several days counts as several walks.
 
-When another reading would put photos somewhere else it says so; check a photo whose place you remember. **Adjust** sets the clock by hand, and corrects one that runs fast or slow: photograph the watch's face at the start of a walk and you have the difference to the second.
+When another reading would put photos somewhere else it says so; check a photo whose place you remember. If the other fits more photos than the one it chose, `photowalker tag` writes nothing and gives the options for both. A clock that was wrong some other way has to be put right by hand, under **Adjust** or at a terminal:
+
+| The camera | At a terminal |
+|---|---|
+| Was left on the time of somewhere else | `--clock Europe/London` |
+| Missed the change to or from summer time | `--clock +01:00`, what it was set to all along |
+| Ran fast, or slow | `--fast 1h7m`, `--fast -90` (seconds) |
+| Lost its date | `--fast -3650d` |
+
+Photograph the watch's face at the start of a walk and you have the difference to the second. Only the location is put right: the photo keeps the time the camera gave it, which Lightroom can change with **Edit Capture Time**.
 
 ### Where a photo is put
 
@@ -42,11 +51,12 @@ Between two recorded points, on the line between them. Up to five minutes before
 photowalker tag ~/Pictures/cairo                      # walks from Strava
 photowalker tag ~/Pictures/cairo --track walk.gpx     # or from files; --track repeats
 photowalker tag *.JPG --track walk.fit --dry-run      # say where each would go, write nothing
+photowalker tag . --clock Europe/London --fast 2m30s  # the camera's clock was wrong
 photowalker connect                                   # sign in to Strava
 photowalker completions zsh                           # or bash, fish, elvish, powershell
 ```
 
-Point it at everything if that is easier: photos taken away from any walk are left as they are. Strava is asked once for the list of walks between the first photo and the last, 200 to a request, and then once for each walk that has photos on it. It allows a hundred requests a quarter of an hour; past that, run the same command again later, with the `--clock` the first run read, and it carries on from where it stopped.
+Point it at everything if that is easier: photos taken away from any walk are left as they are. Strava is asked once for the list of walks between the first photo and the last, 200 to a request, and then once for each walk that has photos on it. It allows a hundred requests a quarter of an hour; past that, run the same command again later and it carries on from where it stopped.
 
 Folders are searched all the way down, except for those that belong to an app, such as a Photos library or Lightroom's previews. `--clock`, `--fast` and `--slack` do what **Adjust** does, and `--replace` changes locations photos already have.
 

@@ -1,0 +1,1 @@
+- **A wrong camera clock is easier to put right.** `--clock` takes a time zone, such as `Europe/London`, and `--fast` takes `1h7m` or `-2d` as well as seconds.

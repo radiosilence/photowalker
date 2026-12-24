@@ -493,6 +493,20 @@ fn jpeg(tiff: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn the_plug_in_reads_the_clock_from_located_photos_too() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    // The first was on the walk by local time; the second would be by London's.
+    let photos = "{
+        { dateTimeOriginalISO8601 = '2026-12-15T09:52:00', gps = { latitude = 1, longitude = 1 } },
+        { dateTimeOriginalISO8601 = '2026-12-15T07:52:00' },
+    }";
+    let lua = lightroom(&home, &strava, photos, "{ 'cancel' }");
+    let shown = geotag(&lua, "FromStrava");
+    assert_eq!(latitude(&lua, 2), None, "{shown}");
+    assert!(shown.contains("No photo without a location"), "{shown}");
+}
+
+#[test]
 fn the_plug_in_takes_track_files_and_needs_no_strava() {
     let (home, strava) = (Home::new(), Strava::start());
     let track = home.0.path().join("a walk.gpx");
@@ -629,6 +643,34 @@ fn tag_adds_to_a_dng_and_replaces_a_jpeg_that_keeps_what_the_disk_knew_of_it() {
         let kept = exacl::getfacl(path("2.jpg"), None).expect("list");
         assert!(!kept.is_empty() && kept == others);
     }
+}
+
+#[test]
+fn tag_writes_nothing_while_a_clock_fits_more_photos_another_way() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let folder = home.0.path().join("photos");
+    fs::create_dir(&folder).expect("folder");
+    let track = home.0.path().join("walk.gpx");
+    fs::write(&track, GPX).expect("track");
+    // One at the walk's local time and two an hour ahead of it, by a camera
+    // that records no zone.
+    for (name, hour) in [("1", b"09"), ("2", b"10"), ("3", b"10")] {
+        let mut raw = photo("\0\0\0\0\0\0");
+        raw[67..69].copy_from_slice(hour);
+        fs::write(folder.join(name).with_extension("arw"), raw).expect("raw");
+    }
+    let (folder_name, track) = (folder.to_str().expect("text"), track.to_str());
+    let arguments = ["tag", folder_name, "--track", track.expect("text")];
+    let refused = home.run(&strava, &arguments, "").expect_err("in doubt");
+    assert!(
+        refused.contains("--clock walk\n") && refused.contains("--clock walk --fast 1h"),
+        "{refused}"
+    );
+    let count = || fs::read_dir(&folder).expect("folder").count();
+    assert_eq!(count(), 3);
+    let told = [&arguments[..], &["--clock", "walk", "--fast", "1h"]].concat();
+    home.run(&strava, &told, "").expect("tag");
+    assert_eq!(count(), 5);
 }
 
 #[test]
@@ -789,7 +831,7 @@ fn a_correction_is_used_after_the_field_was_once_left_empty() {
     let answers = "{ 'other', { fast = false }, 'other', { fast = 120 }, 'cancel' }";
     let lua = lightroom(&home, &strava, photos, answers);
     let shown = geotag(&lua, "FromStrava");
-    assert!(shown.contains("120 s fast"), "{shown}");
+    assert!(shown.contains("2m fast"), "{shown}");
 }
 
 #[test]
