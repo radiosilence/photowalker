@@ -10,6 +10,10 @@ name: CI/CD
 # release is retried. 0.0.0 is what main carries before the first release, and
 # is never released.
 #
+# photowalker-auth, the service that signs users in to Strava, has a version of
+# its own. Main builds its image on every push; a version of it that is not out
+# yet is released, image and Pulumi package together, whatever the plug-in's is.
+#
 # There is no `changes` job, unlike the kōan standard's §16: there is one
 # domain, and all of its checks take a couple of minutes.
 on:
@@ -23,6 +27,7 @@ permissions:
   contents: read
 
 env:
+  AUTH_IMAGE: ghcr.io/radiosilence/photowalker-auth
   CARGO_TERM_COLOR: always
   # A task runs with the tools its job installed, never installing the rest
   # of mise.toml on the way.
@@ -45,7 +50,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          install_args: rust actionlint shellcheck
+          install_args: rust actionlint shellcheck node aube
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -73,6 +78,8 @@ jobs:
     outputs:
       version: ${{ steps.decide.outputs.version }}
       release: ${{ steps.decide.outputs.release }}
+      auth-version: ${{ steps.decide.outputs.auth-version }}
+      auth-release: ${{ steps.decide.outputs.auth-release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,24 +92,31 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           version_of() { sed -n 's/^version = "\(.*\)"/\1/p' | head -1; }
+          # Only a 404 means a tag is not out; any other failure stops the
+          # run rather than guess.
+          released() {
+            out=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$1" 2>&1) && return 0
+            grep -q 'HTTP 404' <<< "$out" && return 1
+            echo "::error::cannot tell whether $1 is released: $out"
+            exit 1
+          }
+          main=false
+          [ "$EVENT" = pull_request ] || [ "$REF" != refs/heads/main ] || main=true
           version=$(version_of < Cargo.toml)
           bumped=false
           [ "$(git show HEAD^1:Cargo.toml 2>/dev/null | version_of)" = "$version" ] || bumped=true
           [ "$EVENT" != workflow_dispatch ] || bumped=true
           release=false
-          if [ "$EVENT" != pull_request ] && [ "$REF" = refs/heads/main ] && [ "$version" != 0.0.0 ] && [ "$bumped" = true ]; then
-            # Only a 404 means the version is not out; any other failure
-            # stops the run rather than guess.
-            if ! out=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" 2>&1); then
-              if grep -q 'HTTP 404' <<< "$out"; then
-                release=true
-              else
-                echo "::error::cannot tell whether v$version is released: $out"
-                exit 1
-              fi
-            fi
+          if [ "$main" = true ] && [ "$version" != 0.0.0 ] && [ "$bumped" = true ]; then
+            released "v$version" || release=true
           fi
-          printf 'version=%s\nrelease=%s\n' "$version" "$release" | tee -a "$GITHUB_OUTPUT"
+          auth_version=$(version_of < crates/photowalker-auth/Cargo.toml)
+          auth_release=false
+          if [ "$main" = true ]; then
+            released "photowalker-auth-v$auth_version" || auth_release=true
+          fi
+          printf 'version=%s\nrelease=%s\nauth-version=%s\nauth-release=%s\n' \
+            "$version" "$release" "$auth_version" "$auth_release" | tee -a "$GITHUB_OUTPUT"
 
   # The plug-in, holding one program for both kinds of Mac. A release signs and
   # notarises it, since macOS refuses to run an unsigned one that came from a
@@ -154,12 +168,83 @@ jobs:
             photowalker-macos.tar.gz
           retention-days: 30
 
+  # The service's static binary, each on a runner of its own architecture, so
+  # nothing is emulated or cross-compiled.
+  auth-build:
+    name: Sign-in service (${{ matrix.arch }})
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { arch: arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # musl's compiler, for the C in ring.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked -p photowalker-auth --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: auth-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/photowalker-auth
+          retention-days: 7
+
+  # Pushed under the commit, which nothing deploys; `auth-release` gives it
+  # the version once the checks have passed. Run once first, as the image runs it.
+  auth-image:
+    name: Sign-in service's image
+    needs: auth-build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: auth-*
+          path: artifacts
+      - run: |
+          for arch in amd64 arm64; do
+            install -D "artifacts/auth-$arch/photowalker-auth" "dist/$arch/photowalker-auth"
+          done
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build, run and push
+        run: |
+          file=crates/photowalker-auth/Dockerfile
+          docker buildx build --load -t auth -f "$file" --platform linux/amd64 dist
+          docker run -d --rm --name auth --read-only -p 8080:8080 -e STRAVA_CLIENT_ID=12 -e STRAVA_CLIENT_SECRET=none auth
+          curl -sSf --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/client | grep -qx '{"client_id":"12"}'
+          docker stop auth
+          docker buildx build --push -t "$AUTH_IMAGE:$GITHUB_SHA" -f "$file" --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" dist
+
   # The only required status, so jobs can change without touching the ruleset.
   checks:
     name: Checks
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [check, audit, version, plugin]
+    needs: [check, audit, version, plugin, auth-build, auth-image]
     if: always()
     steps:
       - env:
@@ -207,3 +292,82 @@ jobs:
           files: |
             photowalker.lrplugin.zip
             photowalker-macos.tar.gz
+
+  # The image's version tag, then the package that pins it, then the release,
+  # which jaritanet's updater reads as proof that both exist. Every step can
+  # run again, so a release that failed part way is finished by the next push.
+  # It waits for the checks it needs rather than for `Checks`, which waits for
+  # the plug-in and so for a Mac, and those can be hours away.
+  auth-release:
+    name: Release the sign-in service
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: [version, check, audit, auth-image]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.audit.result == 'success' && needs.auth-image.result == 'success' && needs.version.outputs.auth-release == 'true' }}
+    concurrency:
+      group: auth-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.auth-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          install_args: node aube
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # A run before this one may have released it while this one waited; its
+      # tag must not move to another build.
+      - name: Is it still to be released?
+        id: still
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if out=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/photowalker-auth-v$VERSION" 2>&1); then
+            echo "::notice::photowalker-auth v$VERSION is already released"
+          elif grep -q 'HTTP 404' <<< "$out"; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::cannot tell whether it is released: $out"
+            exit 1
+          fi
+      - if: steps.still.outputs.release == 'true'
+        run: docker buildx imagetools create -t "$AUTH_IMAGE:v$VERSION" -t "$AUTH_IMAGE:latest" "$AUTH_IMAGE:$GITHUB_SHA"
+      # Only a 404 means the package is not out: a version cannot be published
+      # twice.
+      - name: Publish the Pulumi package
+        if: steps.still.outputs.release == 'true'
+        working-directory: crates/photowalker-auth/deploy/pulumi
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          aube install --frozen-lockfile
+          npm config set --location=user @radiosilence:registry https://npm.pkg.github.com
+          npm config set --location=user //npm.pkg.github.com/:_authToken "$NODE_AUTH_TOKEN"
+          spec="@radiosilence/photowalker-auth-pulumi@$VERSION"
+          if out=$(npm view "$spec" version 2>&1); then
+            echo "$spec is already published"
+          elif [[ "$out" == *E404* ]]; then
+            npm publish
+          else
+            echo "::error::cannot tell whether $spec is published: $out"
+            exit 1
+          fi
+      # Never the latest release, which is the one people download photowalker
+      # from.
+      - if: steps.still.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "photowalker-auth-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "photowalker-auth v$VERSION" \
+            --notes "The service that signs photowalker's users in to Strava. Nothing to install: photowalker itself is in the releases named v*."

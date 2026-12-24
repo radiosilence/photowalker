@@ -1,6 +1,6 @@
 # photowalker
 
-Geotags photos from walks on Strava or in GPX, TCX and FIT files, as a Lightroom Classic plug-in (macOS) and a command. It ships as `photowalker.lrplugin.zip`, Lua around the Rust command, and the command alone, on each GitHub release. The README's table says where things live. The [kōan standard](https://github.com/radiosilence/koan/blob/main/STANDARD.md) applies. The README says how it behaves; change it in the same PR as the behaviour.
+Geotags photos from walks on Strava or in GPX, TCX and FIT files, as a Lightroom Classic plug-in (macOS) and a command. It ships as `photowalker.lrplugin.zip`, Lua around the Rust command, and the command alone, on each GitHub release. `crates/photowalker-auth`, the service that signs users in to Strava, ships apart from them as an image and a Pulumi package, which jaritanet deploys. The README's table says where things live. The [kōan standard](https://github.com/radiosilence/koan/blob/main/STANDARD.md) applies. The README says how it behaves; change it in the same PR as the behaviour.
 
 ## Git
 
@@ -16,14 +16,16 @@ Geotags photos from walks on Strava or in GPX, TCX and FIT files, as a Lightroom
 
 `mise run release patch|minor|major` (or the Release workflow) opens the release PR; merging it is the release. It needs the `RELEASE_TOKEN` secret and the five signing secrets the `plugin` job names. Main carries 0.0.0 until the first release, and 0.0.0 is never published.
 
+photowalker-auth has a version of its own, in its `Cargo.toml`, its `package.json` and `APP_VERSION`, which a test compares. Move all three in the pull request that changes it: merging releases that version, and jaritanet's updater then deploys it.
+
 ## CI/CD
 
-`.github/workflows/ci-cd.yml`, ending in `Checks`. A pull request runs `mise run check` on Linux; main also audits and builds the plug-in on macOS, unsigned unless it is a release.
+`.github/workflows/ci-cd.yml`, ending in `Checks`. A pull request runs `mise run check` on Linux; main also audits, builds the plug-in on macOS, unsigned unless it is a release, and builds the sign-in service's image.
 
 ## Check
 
 ```sh
-mise run check            # actionlint, fmt, clippy, tests, the changelog
+mise run check            # actionlint, fmt, clippy, tests, the changelog, the Pulumi package
 mise run plugin:install   # build it and install it into Lightroom Classic, on a Mac
 ```
 
@@ -36,6 +38,7 @@ mise run plugin:install   # build it and install it into Lightroom Classic, on a
 - **A photo is never placed by guesswork.** Across a long gap in a walk, or away from any walk, it gets no location; a clock that could be read two ways is said to be, however few photos the other fits.
 - **Strava's refresh token is saved the moment it changes.** Strava forgets the old one at once, so a lost one means signing in again.
 - **The secret never appears in an argument, an error or `Debug`,** and the plug-in deletes the file that carried it.
+- **photowalker-auth stores and logs no code or token,** and sends the secret only to Strava. It passes on two grants and a revocation, never the rest of Strava's API.
 - **`Cargo.toml` and `Info.lua` state one version;** `release:bump` moves the second and a test compares them.
 
 Strava's API moves to `https://api-v3.strava.com`, open from 4 January 2027 with no closing date given for the old address: `API` in `crates/photowalker/src/strava.rs`.

@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-#MISE description="What CI checks bar the audit: workflows, format, lint with warnings as errors, tests, the changelog"
+#MISE description="What CI checks bar the audit: workflows, format, lint with warnings as errors, tests, the changelog, the Pulumi package"
 set -euo pipefail
 actionlint
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 mise run changelog --lint
+cd crates/photowalker-auth/deploy/pulumi
+aube install --frozen-lockfile --silent
+aube run --silent check
