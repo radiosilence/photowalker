@@ -150,7 +150,7 @@ fn about(doubt: &Doubt, several: bool) -> String {
     let options = doubt.options.iter();
     let options: String = options.map(|way| format!("\n  {only}{way}")).collect();
     format!(
-        "{count} {} left alone, since the clock of {} is in doubt. Try {}:{options}",
+        "{count} {} left alone, since the clock of {} is in doubt. It may have been {}, or something else that --clock and --fast can say. Look at the places with --dry-run first:{options}",
         if count == 1 { "photo is" } else { "photos are" },
         if camera.is_empty() {
             "the camera"
@@ -158,9 +158,9 @@ fn about(doubt: &Doubt, several: bool) -> String {
             camera
         },
         if doubt.options.len() == 1 {
-            "this with --dry-run, then without it if the places are right"
+            "this"
         } else {
-            "each of these with --dry-run, then the right one without it"
+            "one of these"
         },
     )
 }

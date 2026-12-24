@@ -682,7 +682,7 @@ fn tag_leaves_photos_alone_while_their_cameras_clock_is_in_doubt() {
     };
     let (folder_name, track) = (folder.to_str().expect("text"), track.to_str());
     let arguments = ["tag", folder_name, "--track", track.expect("text")];
-    let options = "1 photo is left alone, since the clock of GR III is in doubt. Try each of these with --dry-run, then the right one without it:\n  --camera 'GR III' --clock walk\n  --camera 'GR III' --clock walk --fast 1h";
+    let options = "1 photo is left alone, since the clock of GR III is in doubt. It may have been one of these, or something else that --clock and --fast can say. Look at the places with --dry-run first:\n  --camera 'GR III' --clock walk\n  --camera 'GR III' --clock walk --fast 1h";
     let looked = home.run(&strava, &[&arguments[..], &["-n"]].concat(), "");
     assert!(
         looked.as_ref().is_ok_and(|said| said.contains(options)),
