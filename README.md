@@ -8,7 +8,7 @@ The plug-in needs **Lightroom Classic** on macOS. The cloud Lightroom (once call
 
 ## Setting up
 
-1. **Install the plug-in.** `mise run plugin:install` builds it and puts it where Lightroom Classic finds it. Or download `photowalker.lrplugin.zip` from a release, unzip it somewhere it can stay, and add it in **File > Plug-in Manager**.
+1. **Install the plug-in.** `mise run plugin:install` builds it and puts it where Lightroom Classic finds it. Or download `photowalker.lrplugin.zip` from a release, unzip it somewhere it can stay, and add it in **File > Plug-in Manager**. The newest release can be without it for some hours, since it and the macOS command are added once a Mac has built them.
 2. **Connect Strava**, unless you will only use track files. In **File > Plug-in Manager > Photowalker**, press **Connect** and sign in, or run `photowalker connect` at a terminal. Leave the box for private activities ticked: it also lets the plug-in see the parts of a walk that a privacy zone hides.
 
 Until Strava has reviewed photowalker's app, it lets ten people sign in. If Strava turns you away, or you would rather not go through [the service](https://github.com/radiosilence/photowalker/blob/main/crates/photowalker-auth/README.md) that holds the app's secret, use an app of your own: create one at [strava.com/settings/api](https://www.strava.com/settings/api), which needs a Strava subscription, with `127.0.0.1` as its **Authorization Callback Domain**, and run `photowalker connect --own-app` [at a terminal](#at-a-terminal), which asks for its ID and secret. The plug-in then uses that sign-in too, and has the same program inside it: `photowalker.lrplugin/photowalker`.
@@ -36,7 +36,7 @@ Between two recorded points, on the line between them. Up to five minutes before
 
 ## At a terminal
 
-`cargo install photowalker` installs the command, on macOS and Linux, or `mise use -g cargo:photowalker` with mise. A release has it built for macOS as `photowalker-macos.tar.gz`, and `mise run cli:install` builds it from a checkout.
+`cargo install photowalker` installs the command, on macOS and Linux, or `mise use -g cargo:photowalker` with mise. Each release also has it built: `photowalker-linux-x86_64.tar.gz` and `photowalker-linux-arm64.tar.gz`, which run on any Linux, and `photowalker-macos.tar.gz`. `mise run cli:install` builds it from a checkout.
 
 ```sh
 photowalker tag ~/Pictures/cairo                      # walks from Strava

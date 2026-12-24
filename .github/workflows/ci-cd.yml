@@ -4,11 +4,16 @@ name: CI/CD
 # every job before it passed or was skipped.
 #
 # A pull request runs the checks on Linux and builds nothing. Main also audits
-# the lockfile and builds the plug-in on macOS, kept as the run's artifact. A
-# push to main that changes the version releases it once `Checks` has passed;
-# a manual run releases a version that is not out yet, which is how a failed
-# release is retried. 0.0.0 is what main carries before the first release, and
-# is never released.
+# the lockfile and builds the command for Linux and the plug-in on macOS, kept
+# as the run's artifacts. A push to main that changes the version releases it
+# once `Checks` has passed; a manual run releases a version that is not out
+# yet, which is how a failed release is retried. 0.0.0 is what main carries
+# before the first release, and is never released.
+#
+# GitHub's Macs can be hours away, so nothing waits for one: the release goes
+# out with the Linux binaries, and the plug-in and the macOS command join it
+# when they are built. If that build fails, re-running the run's failed jobs
+# adds them to the release.
 #
 # photowalker-auth, the service that signs users in to Strava, has a version of
 # its own. Main builds its image on every push; a version of it that is not out
@@ -139,7 +144,8 @@ jobs:
 
   # The plug-in, holding one program for both kinds of Mac. A release signs and
   # notarises it, since macOS refuses to run an unsigned one that came from a
-  # browser; the action fails when its secrets are missing.
+  # browser; the action fails when its secrets are missing. `Checks` does not
+  # wait for it, so a failure here fails the run and stops no release.
   plugin:
     name: Plug-in
     needs: version
@@ -187,23 +193,24 @@ jobs:
             photowalker-macos.tar.gz
           retention-days: 30
 
-  # The service's static binary, each on a runner of its own architecture, so
-  # nothing is emulated or cross-compiled.
-  auth-build:
-    name: Sign-in service (${{ matrix.arch }})
+  # Static binaries of the command and of the service, on a runner of each
+  # architecture, so nothing is emulated or cross-compiled. Two builds, since
+  # in one they would share the features of their dependencies.
+  linux:
+    name: Linux (${{ matrix.arch }})
     if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
       matrix:
         include:
-          - { arch: amd64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl }
-          - { arch: arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { arch: amd64, release: x86_64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { arch: arm64, release: arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # musl's compiler, for the C in ring.
+      # musl's compiler, for the C in the TLS libraries.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # stable
         with:
@@ -213,6 +220,19 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked -p photowalker-auth --target ${{ matrix.target }}
+      - run: cargo build --release --locked -p photowalker --target ${{ matrix.target }}
+      # The program in the tarball is run, so one that would not start fails
+      # here and not once it is released.
+      - name: Package the command
+        run: |
+          tar -czf photowalker-linux-${{ matrix.release }}.tar.gz -C target/${{ matrix.target }}/release photowalker
+          tar -xzf photowalker-linux-${{ matrix.release }}.tar.gz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/photowalker" --version
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: photowalker-linux-${{ matrix.release }}
+          path: photowalker-linux-${{ matrix.release }}.tar.gz
+          retention-days: 30
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: auth-${{ matrix.arch }}
@@ -223,7 +243,7 @@ jobs:
   # the version once the checks have passed. Run once first, as the image runs it.
   auth-image:
     name: Sign-in service's image
-    needs: auth-build
+    needs: linux
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -263,7 +283,7 @@ jobs:
     name: Checks
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [check, audit, version, package, plugin, auth-build, auth-image]
+    needs: [check, audit, version, package, linux, auth-image]
     if: always()
     steps:
       - env:
@@ -327,7 +347,8 @@ jobs:
           read -ra crates <<< "$CRATES"
           cargo publish --locked --no-verify "${crates[@]}"
 
-  # Creates the tag through the API, on the commit that was built.
+  # Creates the tag through the API, on the commit that was built, with the
+  # Linux binaries. `plugin-asset` adds what the Mac builds.
   publish:
     name: GitHub release
     runs-on: ubuntu-24.04
@@ -344,7 +365,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: plugin
+          pattern: photowalker-linux-*
+          merge-multiple: true
       - name: Release notes
         run: |
           awk -v h="## $VERSION" '$0==h{f=1;next} f&&/^## /{exit} f' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
@@ -359,21 +381,35 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: v${{ env.VERSION }}
           body_path: ${{ runner.temp }}/notes.md
-          files: |
-            photowalker.lrplugin.zip
-            photowalker-macos.tar.gz
+          files: photowalker-linux-*.tar.gz
+
+  # Can run again after a failed `plugin`, and then replaces what is there.
+  plugin-asset:
+    name: Add the plug-in to the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [version, publish, plugin]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.plugin.result == 'success' }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: plugin
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: gh release upload "v$VERSION" photowalker.lrplugin.zip photowalker-macos.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
 
   # The image's version tag, then the package that pins it, then the release,
   # which jaritanet's updater reads as proof that both exist. Every step can
   # run again, so a release that failed part way is finished by the next push.
-  # It waits for the checks it needs rather than for `Checks`, which waits for
-  # the plug-in and so for a Mac, and those can be hours away.
   auth-release:
     name: Release the sign-in service
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    needs: [version, check, audit, auth-image]
-    if: ${{ !cancelled() && needs.check.result == 'success' && needs.audit.result == 'success' && needs.auth-image.result == 'success' && needs.version.outputs.auth-release == 'true' }}
+    needs: [version, checks]
+    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.version.outputs.auth-release == 'true' }}
     concurrency:
       group: auth-release
       cancel-in-progress: false

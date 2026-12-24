@@ -1,0 +1,1 @@
+- **Releases have the command built for Linux.** Static binaries for x86-64 and arm64 are attached to each, which run on any distribution. A release no longer waits for a Mac: the plug-in and the macOS command are added to it when they are built.
