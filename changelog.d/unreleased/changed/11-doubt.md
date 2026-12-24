@@ -1,1 +1,1 @@
-- **`photowalker tag` writes nothing when the clock is in doubt.** If another reading of it fits more photos than the one chosen, it stops and gives the options for each. It used to say so and write the locations anyway.
+- **`photowalker tag` writes nothing when the clock is in doubt.** If another reading of it fits as many photos as the one chosen, or more, it stops and gives the options for each. It used to say so and write the locations anyway.

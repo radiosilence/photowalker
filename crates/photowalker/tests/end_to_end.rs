@@ -646,7 +646,7 @@ fn tag_adds_to_a_dng_and_replaces_a_jpeg_that_keeps_what_the_disk_knew_of_it() {
 }
 
 #[test]
-fn tag_writes_nothing_while_a_clock_fits_more_photos_another_way() {
+fn tag_writes_nothing_while_a_clock_can_as_well_be_read_another_way() {
     let (home, strava) = (Home::new(), Strava::start());
     let folder = home.0.path().join("photos");
     fs::create_dir(&folder).expect("folder");

@@ -64,8 +64,8 @@ pub struct Outcome {
     /// Each photo's place, by its position in what was asked about.
     pub placed: Vec<(usize, Place)>,
     pub summary: String,
-    /// Where another reading of a clock fits more photos than the one used:
-    /// what to say at a terminal for the one, and for the other.
+    /// Where another reading of a clock fits as many photos as the one used, or
+    /// more: what to say at a terminal for the one, and for the other.
     pub doubts: Vec<[String; 2]>,
 }
 
@@ -78,6 +78,8 @@ struct Reading {
     /// The other setting it could have been, with how many photos that puts on
     /// a walk.
     rival: Option<(Clock, usize)>,
+    /// Nothing says it was not the rival.
+    open: bool,
 }
 
 impl Options {
@@ -113,17 +115,24 @@ impl Options {
         }
         cameras.retain(|_, taken| taken.iter().any(|i| !photos[*i].settled));
         let all: Vec<_> = cameras.values().flatten().copied().collect();
-        let (together, ..) = self.clock(photos, &all, walks, None);
+        let (together, fits, rival) = self.clock(photos, &all, walks, None);
+        let tied = rival.filter(|(_, others)| *others >= fits);
         cameras
             .into_iter()
             .map(|(camera, taken)| {
                 let (clock, fits, rival) = self.clock(photos, &taken, walks, Some(&together));
+                // As good a fit is no doubt where the other cameras settle it.
+                let open = rival.as_ref().is_some_and(|(rival, others)| {
+                    *others > fits
+                        || *others == fits && tied.as_ref().is_some_and(|(tied, _)| tied == rival)
+                });
                 Reading {
                     camera: camera.clone(),
                     photos: taken,
                     clock,
                     fits,
                     rival,
+                    open,
                 }
             })
             .collect()
@@ -277,9 +286,10 @@ pub fn place<E: Display>(
     }
     let mut doubts: Vec<_> = readings
         .iter()
+        .filter(|reading| reading.open)
         .filter_map(|reading| {
-            let (rival, fits) = reading.rival.as_ref()?;
-            (*fits > reading.fits).then(|| [&reading.clock, rival].map(|c| c.said(options.fast_ms)))
+            let (rival, _) = reading.rival.as_ref()?;
+            Some([&reading.clock, rival].map(|clock| clock.said(options.fast_ms)))
         })
         .collect();
     doubts.sort();
@@ -510,6 +520,7 @@ mod tests {
         let walks = [walk("2026-12-15T06:00:00Z", 360, 2)];
         let outcome = run(&photos(&["2026-12-15T09:00:00"]), &walks, &london());
         assert!(outcome.summary.contains("It could also be"));
+        assert_eq!(outcome.doubts, [["--clock walk", "--clock home"]]);
     }
 
     #[test]
@@ -665,6 +676,7 @@ mod tests {
         }
         let outcome = run(&taken, &walks, &london());
         assert_eq!(minutes(&outcome), [180, 30, 60]);
+        assert!(outcome.doubts.is_empty());
         assert!(
             outcome
                 .summary

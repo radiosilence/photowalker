@@ -69,7 +69,7 @@ impl Tag {
                     .iter()
                     .map(|[used, other]| format!("  {used}\n  {other}"));
                 bail!(
-                    "Nothing was written: a clock fits more photos another way. Look at some with --dry-run, then say which it was:\n{}",
+                    "Nothing was written, since the clock can as well be read another way. Look at some photos with --dry-run, then say which it was:\n{}",
                     doubts.collect::<Vec<_>>().join(
                         "\nand for another camera, whose photos then need a run of their own:\n"
                     )
