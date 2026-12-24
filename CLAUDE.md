@@ -37,7 +37,7 @@ mise run plugin:install   # build it and install it into Lightroom Classic, on a
 - **A capture time is what the camera's clock showed.** Any zone Lightroom puts after it is dropped, since Adobe does not say what it means; the zone the camera recorded is read from the file. `clock.rs` works out which to believe.
 - **A photo is never placed by guesswork.** Across a long gap in a walk, or away from any walk, it gets no location; a clock that could be read two ways is said to be, however few photos the other fits.
 - **Strava's refresh token is saved the moment it changes.** Strava forgets the old one at once, so a lost one means signing in again.
-- **The secret never appears in an argument, an error or `Debug`,** and the plug-in deletes the file that carried it.
+- **The secret never appears in an argument, an error or `Debug`,** and never the plug-in: `connect --own-app` reads it from a terminal, and the shared app's stays in photowalker-auth.
 - **photowalker-auth stores and logs no code or token,** and sends the secret only to Strava. It passes on two grants and a revocation, never the rest of Strava's API.
 - **`Cargo.toml` and `Info.lua` state one version;** `release:bump` moves the second and a test compares them.
 

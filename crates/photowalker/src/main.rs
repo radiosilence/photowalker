@@ -36,9 +36,12 @@ enum Command {
     /// Geotag photo files. A JPEG, DNG or TIFF has its location written into
     /// it; any other raw file gets an XMP sidecar
     Tag(Tag),
-    /// Sign in to Strava. Reads the app's client ID and then its client
-    /// secret, a line each
+    /// Sign in to Strava
     Connect {
+        /// Use a Strava app of your own. Reads its client ID and then its
+        /// client secret, a line each
+        #[arg(long)]
+        own_app: bool,
         /// Print the sign-in page's address without opening it
         #[arg(long)]
         no_browser: bool,
@@ -65,22 +68,11 @@ fn main() -> ExitCode {
 
 fn run(command: Command) -> Result<()> {
     match command {
-        Command::Connect { no_browser } => {
-            let mut lines = io::stdin().lock().lines();
-            let mut ask = |what: &str| -> Result<String> {
-                if io::stdin().is_terminal() {
-                    eprintln!("{what}:");
-                }
-                let line = lines.next().transpose()?.unwrap_or_default();
-                match line.trim() {
-                    "" => bail!("the {what} is missing"),
-                    line => Ok(line.to_owned()),
-                }
-            };
-            let app = App {
-                client_id: ask("client ID")?,
-                client_secret: ask("client secret")?,
-            };
+        Command::Connect {
+            own_app,
+            no_browser,
+        } => {
+            let app = own_app.then(ask_for_app).transpose()?;
             let credentials = connect::connect(&Strava::new()?, app, !no_browser)?;
             println!("{}", connected(&credentials));
         }
@@ -115,6 +107,24 @@ fn run(command: Command) -> Result<()> {
         Command::Match(matching) => lightroom::run(&matching)?,
     }
     Ok(())
+}
+
+fn ask_for_app() -> Result<App> {
+    let mut lines = io::stdin().lock().lines();
+    let mut ask = |what: &str| -> Result<String> {
+        if io::stdin().is_terminal() {
+            eprintln!("{what}:");
+        }
+        let line = lines.next().transpose()?.unwrap_or_default();
+        match line.trim() {
+            "" => bail!("the {what} is missing"),
+            line => Ok(line.to_owned()),
+        }
+    };
+    Ok(App {
+        client_id: ask("client ID")?,
+        client_secret: ask("client secret")?,
+    })
 }
 
 fn connected(credentials: &Credentials) -> String {

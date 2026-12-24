@@ -25,11 +25,11 @@ const PATIENCE: Duration = Duration::from_secs(5 * 60);
 /// More than any browser's request line and headers.
 const REQUEST_BYTES: usize = 32 * 1024;
 
-pub fn connect(strava: &Strava, app: App, browse: bool) -> Result<Credentials> {
+pub fn connect(strava: &Strava, app: Option<App>, browse: bool) -> Result<Credentials> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let redirect = format!("http://127.0.0.1:{}/", listener.local_addr()?.port());
     let state = random()?;
-    let page = strava.sign_in_page(&app, &redirect, &state)?;
+    let page = strava.sign_in_page(app.as_ref(), &redirect, &state)?;
     eprintln!("Sign in to Strava at {page}");
     if browse {
         open::that_detached(page.as_str()).context("opening the browser")?;
@@ -49,12 +49,12 @@ pub fn connect(strava: &Strava, app: App, browse: bool) -> Result<Credentials> {
         Ok(_) => reply(
             &mut browser,
             "200 OK",
-            "Connected. You can close this and go back to Lightroom.",
+            "Connected. You can close this page.",
         ),
         Err(_) => reply(
             &mut browser,
             "400 Bad Request",
-            "That did not work. Lightroom says why.",
+            "That did not work. photowalker says why, where you started it.",
         ),
     };
     result

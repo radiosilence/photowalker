@@ -84,7 +84,27 @@ fn respond(request: &str) -> (&'static str, Value) {
         "token_type": "Bearer", "access_token": "access-2", "refresh_token": "refresh-2",
         "expires_at": 4_000_000_000_i64, "expires_in": 21600,
     });
-    if request.starts_with("POST /oauth/token") {
+    // photowalker-auth, which passes Strava's answers on.
+    let service = request.contains(" /service/");
+    if service {
+        assert!(!request.contains("secret") && !request.contains("authorization:"));
+    }
+    if request.starts_with("GET /service/client") {
+        return ("200 OK", json!({"client_id": "34"}));
+    }
+    if request.contains("code=busy") {
+        return (
+            "429 Too Many Requests",
+            json!({"message": "Rate Limit Exceeded"}),
+        );
+    }
+    if request.contains("code=down") {
+        return (
+            "502 Bad Gateway",
+            json!({"message": "Strava could not be asked"}),
+        );
+    }
+    if request.starts_with("POST /oauth/token") || request.starts_with("POST /service/token") {
         if request.contains("code=good") {
             let mut answer = tokens;
             answer["scope"] = json!("read activity:read_all");
@@ -104,7 +124,7 @@ fn respond(request: &str) -> (&'static str, Value) {
             json!({"message": "Bad Request", "errors": []}),
         );
     }
-    if request.starts_with("POST /oauth/revoke") {
+    if request.starts_with("POST /oauth/revoke") || request.starts_with("POST /service/revoke") {
         return ("200 OK", Value::Null);
     }
     if !request
@@ -164,10 +184,14 @@ impl Home {
 
     /// Signed in, with an access token that ran out.
     fn signed_in() -> Self {
+        Self::signed_in_by(Value::Null)
+    }
+
+    fn signed_in_by(app: Value) -> Self {
         let home = Self::new();
         fs::create_dir(home.0.path().join("photowalker")).expect("directory");
         let credentials = json!({
-            "app": {"client_id": "12", "client_secret": "hush"},
+            "app": app,
             "tokens": {"access": "access-1", "refresh": "refresh-1", "expires_at": 0},
             "name": "Bubbles",
         });
@@ -214,9 +238,24 @@ fn finish(child: Child) -> Result<String, String> {
     }
 }
 
-/// Signs in as a browser would, coming back with `query`.
-fn sign_in(home: &Home, strava: &Strava, query: &str) -> (Result<String, String>, String) {
-    let mut child = home.start(strava, &["connect", "--no-browser"], "12\nhush\n");
+fn own_app() -> Value {
+    json!({"client_id": "12", "client_secret": "hush"})
+}
+
+/// Signs in as a browser would, coming back with `query`: through an app of
+/// the user's own, or photowalker's.
+fn sign_in(
+    home: &Home,
+    strava: &Strava,
+    own: bool,
+    query: &str,
+) -> (Result<String, String>, String) {
+    let mut child = if own {
+        let arguments = ["connect", "--no-browser", "--own-app"];
+        home.start(strava, &arguments, "12\nhush\n")
+    } else {
+        home.start(strava, &["connect", "--no-browser"], "")
+    };
     let mut line = String::new();
     let mut errors = BufReader::new(child.stderr.take().expect("stderr"));
     errors.read_line(&mut line).expect("address");
@@ -226,7 +265,7 @@ fn sign_in(home: &Home, strava: &Strava, query: &str) -> (Result<String, String>
         value.into_owned()
     };
     assert_eq!(field("scope"), "activity:read_all");
-    assert_eq!(field("client_id"), "12");
+    assert_eq!(field("client_id"), if own { "12" } else { "34" });
     let back = url::Url::parse(&field("redirect_uri")).expect("redirect");
     let visit = |target: String| {
         let port = back.port().expect("port");
@@ -246,30 +285,37 @@ fn sign_in(home: &Home, strava: &Strava, query: &str) -> (Result<String, String>
 
 #[test]
 fn signing_in_keeps_the_tokens_where_only_their_owner_can_read_them() {
-    let (home, strava) = (Home::new(), Strava::start());
-    let (result, page) = sign_in(&home, &strava, "code=good&scope=read,activity:read_all");
-    assert_eq!(result.expect("connected"), "Connected as Bubbles\n");
-    assert!(page.contains("200 OK"), "{page}");
-    let mode = fs::metadata(home.credentials())
-        .expect("saved")
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
-    assert_eq!(
-        home.run(&strava, &["status"], "").expect("status"),
-        "Connected as Bubbles\n"
-    );
+    for own in [false, true] {
+        let (home, strava) = (Home::new(), Strava::start());
+        let query = "code=good&scope=read,activity:read_all";
+        let (result, page) = sign_in(&home, &strava, own, query);
+        assert_eq!(result.expect("connected"), "Connected as Bubbles\n");
+        assert!(page.contains("200 OK"), "{page}");
+        let mode = fs::metadata(home.credentials())
+            .expect("saved")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(
+            home.run(&strava, &["status"], "").expect("status"),
+            "Connected as Bubbles\n"
+        );
+        assert_eq!(strava.asked(" /service/") == 0, own);
+    }
 }
 
 #[test]
 fn a_sign_in_refused_or_without_private_walks_is_not_kept() {
     let (home, strava) = (Home::new(), Strava::start());
-    for (query, reason) in [
-        ("error=access_denied", "access_denied"),
-        ("code=unticked", "leave that box ticked"),
-        ("code=bad", "check the client ID and secret"),
+    for (own, query, reason) in [
+        (false, "error=access_denied", "access_denied"),
+        (false, "code=unticked", "leave that box ticked"),
+        (false, "code=bad", "refused the sign-in; connect again"),
+        (false, "code=busy", "try again in a quarter of an hour"),
+        (false, "code=down", "is not working (502"),
+        (true, "code=bad", "check the client ID and secret"),
     ] {
-        let (result, page) = sign_in(&home, &strava, query);
+        let (result, page) = sign_in(&home, &strava, own, query);
         let error = result.expect_err(query);
         assert!(error.contains(reason) && !error.contains("hush"), "{error}");
         assert!(page.contains("400 Bad Request"), "{page}");
@@ -295,7 +341,7 @@ fn an_expired_token_is_renewed_and_its_replacement_kept() {
     assert!(saved.contains("refresh-2") && !saved.contains("refresh-1"));
     home.run(&strava, &["match"], "a\t2026-12-15T09:52:30\n")
         .expect("again");
-    assert_eq!(strava.asked("POST /oauth/token"), 1);
+    assert_eq!(strava.asked("POST /service/token"), 1);
     assert_eq!(
         strava.asked("/activities/8/"),
         0,
@@ -305,12 +351,16 @@ fn an_expired_token_is_renewed_and_its_replacement_kept() {
 
 #[test]
 fn disconnecting_revokes_the_token_and_forgets_it() {
-    let (home, strava) = (Home::signed_in(), Strava::start());
-    home.run(&strava, &["disconnect"], "").expect("disconnect");
-    assert_eq!(strava.asked("token=refresh-2"), 1);
-    assert!(!home.credentials().exists());
-    let error = home.run(&strava, &["match"], "a\t2026-12-15T09:52:30\n");
-    assert!(error.expect_err("signed out").contains("not connected"));
+    for (app, at) in [(Value::Null, "/service"), (own_app(), "/oauth")] {
+        let (home, strava) = (Home::signed_in_by(app), Strava::start());
+        home.run(&strava, &["disconnect"], "").expect("disconnect");
+        assert_eq!(strava.asked("\ntoken=refresh-2"), 1);
+        assert_eq!(strava.asked(&format!("POST {at}/token ")), 1);
+        assert_eq!(strava.asked(&format!("POST {at}/revoke ")), 1);
+        assert!(!home.credentials().exists());
+        let error = home.run(&strava, &["match"], "a\t2026-12-15T09:52:30\n");
+        assert!(error.expect_err("signed out").contains("not connected"));
+    }
 }
 
 fn source() -> PathBuf {
@@ -687,18 +737,45 @@ fn a_damaged_sign_in_is_still_deleted() {
 }
 
 #[test]
+fn an_app_of_ones_own_needs_its_secret() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let error = home.run(&strava, &["connect", "--own-app"], "12\n\n");
+    assert_eq!(
+        error.expect_err("missing"),
+        "the client secret is missing\n"
+    );
+}
+
+#[test]
 fn the_plug_in_passes_on_why_it_failed() {
     let (home, strava) = (Home::new(), Strava::start());
     let photos = "{ { dateTimeOriginalISO8601 = '2026-12-15T09:52:00' } }";
     let lua = lightroom(&home, &strava, photos, "{}");
     assert!(geotag(&lua, "FromStrava").contains("Plug-in Manager"));
+    fs::create_dir(home.0.path().join("photowalker")).expect("directory");
+    fs::write(home.credentials(), "{").expect("damage");
+    lua.load("press('Disconnect', {})").exec().expect("press");
+    let shown: String = lua.load("return shown[#shown]").eval().expect("shown");
+    assert!(shown.contains("remove it at strava.com"), "{shown}");
+}
+
+/// As far as the service, which is not there: any further and it would open a
+/// browser.
+#[test]
+fn the_panel_connects() {
+    let gone = Strava {
+        url: "http://127.0.0.1:1".into(),
+        requests: Arc::default(),
+    };
+    let home = Home::new();
+    let lua = lightroom(&home, &gone, "{}", "{}");
     let status: String = lua
-        .load("return press('Connect', { clientId = '12', clientSecret = '' })")
+        .load("return press('Connect', {})")
         .eval()
         .expect("press");
     assert_eq!(status, "Not connected");
     let shown: String = lua.load("return shown[#shown]").eval().expect("shown");
-    assert_eq!(shown, "the client secret is missing");
+    assert!(shown.contains("cannot reach photowalker's"), "{shown}");
 }
 
 #[test]
