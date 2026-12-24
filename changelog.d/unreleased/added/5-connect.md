@@ -1,0 +1,1 @@
+- **Connecting Strava takes one click.** **Connect**, or `photowalker connect`, signs you in without a Strava app of your own; `photowalker connect --own-app` still uses one.

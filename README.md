@@ -9,8 +9,9 @@ The plug-in needs **Lightroom Classic** on macOS. The cloud Lightroom (once call
 ## Setting up
 
 1. **Install the plug-in.** `mise run plugin:install` builds it and puts it where Lightroom Classic finds it. Or download `photowalker.lrplugin.zip` from a release, unzip it somewhere it can stay, and add it in **File > Plug-in Manager**.
-2. **Create a Strava app**, unless you will only use track files, at [strava.com/settings/api](https://www.strava.com/settings/api), which needs a Strava subscription. Set its **Authorization Callback Domain** to `127.0.0.1`. The name and website can be anything. A new app works for one athlete, its owner, which is all this needs.
-3. **Connect.** In **File > Plug-in Manager > Photowalker**, paste the app's client ID and secret, press **Connect** and sign in. Leave the box for private activities ticked: it also lets the plug-in see the parts of a walk that a privacy zone hides.
+2. **Connect Strava**, unless you will only use track files. In **File > Plug-in Manager > Photowalker**, press **Connect** and sign in, or run `photowalker connect` at a terminal. Leave the box for private activities ticked: it also lets the plug-in see the parts of a walk that a privacy zone hides.
+
+Until Strava has reviewed photowalker's app, it lets ten people sign in. If Strava turns you away, or you would rather not go through [the service](crates/photowalker-auth/README.md) that holds the app's secret, use an app of your own: create one at [strava.com/settings/api](https://www.strava.com/settings/api), which needs a Strava subscription, with `127.0.0.1` as its **Authorization Callback Domain**, and run `photowalker connect --own-app`, which asks for its ID and secret. The plug-in then uses that sign-in too.
 
 If your Garmin does not reach Strava yet, link the two in Garmin Connect's settings, under connected apps.
 
@@ -41,7 +42,7 @@ Between two recorded points, on the line between them. Up to five minutes before
 photowalker tag ~/Pictures/cairo                      # walks from Strava
 photowalker tag ~/Pictures/cairo --track walk.gpx     # or from files; --track repeats
 photowalker tag *.JPG --track walk.fit --dry-run      # say where each would go, write nothing
-photowalker connect                                   # sign in to Strava; asks for the ID and secret
+photowalker connect                                   # sign in to Strava
 ```
 
 Folders are searched all the way down, except for those that belong to an app, such as a Photos library or Lightroom's previews. `--clock`, `--fast` and `--slack` do what **Adjust** does, and `--replace` changes locations photos already have.
@@ -66,6 +67,6 @@ A camera's card can be tagged before importing from it. Lightroom reads location
 
 ## Privacy
 
-It talks to Strava and nothing else, only when asked, and not at all when given track files. Capture times and photos never leave the computer: Strava is asked for the activities between two dates. The app's secret and the sign-in are in `~/.config/photowalker/credentials.json`, readable by you alone; **Disconnect** revokes and deletes them.
+It talks to Strava and to photowalker's sign-in service, only when asked, and to neither when given track files. The service adds the Strava app's secret when you connect, when the sign-in is renewed and when you disconnect: it sees the sign-in as it passes and stores nothing, and never sees your walks. With `--own-app` it is not used. Capture times and photos never leave the computer: Strava is asked for the activities between two dates. The sign-in, and your own app's secret if you use one, are in `~/.config/photowalker/credentials.json`, readable by you alone; **Disconnect** revokes and deletes them.
 
 MIT. Not affiliated with Strava, Garmin or Adobe.

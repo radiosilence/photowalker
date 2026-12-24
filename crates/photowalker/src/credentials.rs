@@ -1,4 +1,4 @@
-//! The Strava app and the sign-in, kept in one file only its owner can read.
+//! The sign-in, and the user's own Strava app if they use one, kept in one file only its owner can read.
 //! Nothing here derives `Debug`, so none of it can reach a log or an error.
 
 use std::{fs, io, path::PathBuf};
@@ -6,6 +6,8 @@ use std::{fs, io, path::PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+/// A Strava app of the user's own. Without one the sign-in is through
+/// photowalker's, whose secret only its service holds.
 #[derive(Serialize, Deserialize)]
 pub struct App {
     pub client_id: String,
@@ -21,7 +23,7 @@ pub struct Tokens {
 
 #[derive(Serialize, Deserialize)]
 pub struct Credentials {
-    pub app: App,
+    pub app: Option<App>,
     pub tokens: Tokens,
     pub name: Option<String>,
     /// The computer's time zone at the first sign-in, taken as home's: a

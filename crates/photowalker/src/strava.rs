@@ -26,6 +26,10 @@ use crate::credentials::{App, Credentials, Tokens};
 const API: &str = "https://www.strava.com/api/v3";
 const OAUTH: &str = "https://www.strava.com/oauth";
 
+/// Adds the secret of photowalker's own Strava app to a sign-in, a renewal or
+/// a revocation: `crates/photowalker-auth`.
+const SERVICE: &str = "https://photowalker.blit.cc";
+
 /// Includes walks only their owner can see, and the parts of any walk that a
 /// privacy zone hides, such as the first streets from home.
 pub const SCOPE: &str = "activity:read_all";
@@ -40,6 +44,7 @@ pub struct Strava {
     http: Client,
     api: String,
     oauth: String,
+    service: String,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +54,11 @@ struct TokenAnswer {
     expires_at: i64,
     scope: Option<String>,
     athlete: Option<Athlete>,
+}
+
+#[derive(Deserialize)]
+struct SharedApp {
+    client_id: String,
 }
 
 #[derive(Deserialize)]
@@ -95,15 +105,23 @@ impl Strava {
                 .build()?,
             api: base(API, "/api"),
             oauth: base(OAUTH, "/oauth"),
+            service: base(SERVICE, "/service"),
         })
     }
 
     /// The page on which the user lets the app read their walks.
-    pub fn sign_in_page(&self, app: &App, redirect: &str, state: &str) -> Result<Url> {
+    pub fn sign_in_page(&self, app: Option<&App>, redirect: &str, state: &str) -> Result<Url> {
+        let client_id = match app {
+            Some(app) => app.client_id.clone(),
+            None => {
+                let request = self.http.get(format!("{}/client", self.service));
+                parse::<SharedApp>(self.served(request)?)?.client_id
+            }
+        };
         Ok(Url::parse_with_params(
             &format!("{}/authorize", self.oauth),
             [
-                ("client_id", app.client_id.as_str()),
+                ("client_id", client_id.as_str()),
                 ("redirect_uri", redirect),
                 ("response_type", "code"),
                 ("approval_prompt", "auto"),
@@ -113,9 +131,9 @@ impl Strava {
         )?)
     }
 
-    pub fn exchange(&self, app: App, code: &str) -> Result<Credentials> {
+    pub fn exchange(&self, app: Option<App>, code: &str) -> Result<Credentials> {
         let answer = self.token(
-            &app,
+            app.as_ref(),
             &[("grant_type", "authorization_code"), ("code", code)],
         )?;
         // The user can untick a scope and still press Authorize.
@@ -145,7 +163,7 @@ impl Strava {
         }
         let refresh = credentials.tokens.refresh.clone();
         let answer = self.token(
-            &credentials.app,
+            credentials.app.as_ref(),
             &[("grant_type", "refresh_token"), ("refresh_token", &refresh)],
         )?;
         credentials.tokens = Tokens {
@@ -157,15 +175,20 @@ impl Strava {
     }
 
     pub fn revoke(&self, credentials: &Credentials) -> Result<()> {
-        let request = self
-            .http
-            .post(format!("{}/revoke", self.oauth))
-            .basic_auth(
-                &credentials.app.client_id,
-                Some(&credentials.app.client_secret),
-            )
-            .form(&[("token", &credentials.tokens.refresh)]);
-        send(request)?;
+        let form = [("token", &credentials.tokens.refresh)];
+        match &credentials.app {
+            Some(app) => send(
+                self.http
+                    .post(format!("{}/revoke", self.oauth))
+                    .basic_auth(&app.client_id, Some(&app.client_secret))
+                    .form(&form),
+            )?,
+            None => self.served(
+                self.http
+                    .post(format!("{}/revoke", self.service))
+                    .form(&form),
+            )?,
+        };
         Ok(())
     }
 
@@ -239,24 +262,54 @@ impl Strava {
         ))
     }
 
-    fn token(&self, app: &App, grant: &[(&str, &str)]) -> Result<TokenAnswer> {
-        let request = self.http.post(format!("{}/token", self.oauth)).form(
-            &[
-                ("client_id", app.client_id.as_str()),
-                ("client_secret", app.client_secret.as_str()),
-            ]
-            .iter()
-            .chain(grant)
-            .collect::<Vec<_>>(),
-        );
-        let answer = request.send().context("cannot reach Strava")?;
+    fn token(&self, app: Option<&App>, grant: &[(&str, &str)]) -> Result<TokenAnswer> {
+        let answer = match app {
+            Some(app) => {
+                let secret = [
+                    ("client_id", app.client_id.as_str()),
+                    ("client_secret", app.client_secret.as_str()),
+                ];
+                self.http
+                    .post(format!("{}/token", self.oauth))
+                    .form(&[&secret, grant].concat())
+                    .send()
+                    .context("cannot reach Strava")?
+            }
+            None => self.served(
+                self.http
+                    .post(format!("{}/token", self.service))
+                    .form(grant),
+            )?,
+        };
         if matches!(
             answer.status(),
             StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED
         ) {
-            bail!("Strava refused the sign-in; check the client ID and secret, and connect again");
+            match app {
+                Some(_) => bail!(
+                    "Strava refused the sign-in; check the client ID and secret, and connect again"
+                ),
+                None => bail!("Strava refused the sign-in; connect again"),
+            }
         }
         parse(checked(answer)?)
+    }
+
+    /// Asks the service, whose own failures are told apart from Strava's
+    /// answers, which it passes on.
+    fn served(&self, request: RequestBuilder) -> Result<Response> {
+        let answer = request
+            .send()
+            .context("cannot reach photowalker's sign-in service")?;
+        match answer.status() {
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+                bail!("photowalker's sign-in service is busy; try again in a minute")
+            }
+            status if status.is_server_error() || status == StatusCode::NOT_FOUND => {
+                bail!("photowalker's sign-in service is not working ({status}); try again later")
+            }
+            _ => Ok(answer),
+        }
     }
 }
 

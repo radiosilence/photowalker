@@ -33,8 +33,8 @@ function Photowalker.run(arguments, input)
 		LrPathUtils.child(LrPathUtils.getStandardFilePath("temp"), "photowalker.in")
 	)
 	local paths = { input = input_path, output = input_path .. ".out", errors = input_path .. ".err" }
-	-- The input can hold the Strava app's secret and the program can wait
-	-- minutes for a sign-in, so the file goes as soon as the shell has it open.
+	-- The input says when photos were taken and where they are kept, so the
+	-- file goes as soon as the shell has it open.
 	local command = {
 		"{ rm -f " .. quote(paths.input) .. "; exec",
 		quote(LrPathUtils.child(_PLUGIN.path, "photowalker")),
