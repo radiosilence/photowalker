@@ -15,5 +15,5 @@ return {
 	LrLibraryMenuItems = items,
 	LrExportMenuItems = items,
 	-- Cargo.toml's version; a test holds them together.
-	VERSION = { major = 0, minor = 0, revision = 1 },
+	VERSION = { major = 0, minor = 1, revision = 0 },
 }

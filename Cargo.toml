@@ -3,14 +3,14 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/radiosilence/photowalker"
 readme = "README.md"
 
 [workspace.dependencies]
-photowalker-core = { path = "crates/photowalker-core", version = "0.0.1" }
+photowalker-core = { path = "crates/photowalker-core", version = "0.1.0" }
 
 jiff = "1.1.1"
 
