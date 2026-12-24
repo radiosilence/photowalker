@@ -9,20 +9,24 @@ mod read;
 pub mod sidecar;
 mod tiff;
 
-use std::io;
+use std::{
+    io::{self, Cursor, Read, Seek, SeekFrom},
+    ops::Range,
+};
 
 use jiff::{civil::DateTime, tz::Offset};
 
 pub use read::read;
 
+use self::{read::take, tiff::Tiff};
 use crate::track::Place;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("its metadata cannot be read: {0}")]
+    #[error("its metadata cannot be read")]
     Unreadable(#[from] nom_exif::Error),
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(io::Error),
     #[error("it is damaged, or not the kind of file its name says")]
     Damaged,
     #[error("it has no room for a location")]
@@ -31,6 +35,17 @@ pub enum Error {
     InXmp,
     #[error("its sidecar is not readable as XMP")]
     Sidecar,
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        // It ends before something it says it holds.
+        if error.kind() == io::ErrorKind::UnexpectedEof {
+            Self::Damaged
+        } else {
+            Self::Io(error)
+        }
+    }
 }
 
 /// Where a kind of file keeps its place.
@@ -61,66 +76,112 @@ pub struct Taken {
     pub located: bool,
 }
 
-/// The whole of a JPEG, DNG or TIFF again, with its place in it. Nothing
-/// already in the file moves, so a camera maker's private notes, which point
-/// at each other by position, stay good.
-pub fn with_place(photo: &[u8], place: Place) -> Result<Vec<u8>, Error> {
-    if photo.starts_with(&[0xff, 0xd8]) {
-        jpeg(photo, place)
-    } else {
-        tiff::with_place(photo, place)
+/// What to do to a photo's file to put its place in it. A camera maker's
+/// private notes point at each other by position, so neither moves anything
+/// within the metadata.
+#[derive(Debug, PartialEq)]
+pub enum Change {
+    /// Write `bytes` at `at`, which is the end of the file or holds nothing,
+    /// and once they are safe, `pointer` at `header`. Until then the photo is
+    /// what it was.
+    Within {
+        at: u64,
+        bytes: Vec<u8>,
+        header: u64,
+        pointer: [u8; 4],
+    },
+    /// Put `bytes` where `old` is, which moves all that follows.
+    Swap { old: Range<u64>, bytes: Vec<u8> },
+}
+
+/// How to put a place in a JPEG, DNG or TIFF. Reads only its metadata, since
+/// the photo can be large and the disk a camera's card.
+pub fn change(mut photo: impl Read + Seek, place: Place) -> Result<Change, Error> {
+    if take(&mut photo, 0)? == [0xff, 0xd8] {
+        return jpeg(&mut photo, place);
     }
+    let tiff = Tiff::read(&mut photo)?;
+    let at = photo.seek(SeekFrom::End(0))?;
+    // Directories start on an even byte.
+    let even = at.next_multiple_of(2);
+    let (addition, pointer) = tiff.addition(even, place)?;
+    let mut bytes = vec![0; (even - at) as usize];
+    bytes.extend(addition);
+    Ok(Change::Within {
+        at,
+        bytes,
+        header: HEADER,
+        pointer,
+    })
 }
 
 const EXIF: &[u8] = b"Exif\0\0";
 const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+/// Where a TIFF says its first directory is.
+const HEADER: u64 = 4;
 
 /// A JPEG is a run of segments; the one marked Exif holds a small TIFF.
-fn jpeg(photo: &[u8], place: Place) -> Result<Vec<u8>, Error> {
+fn jpeg(photo: &mut (impl Read + Seek), place: Place) -> Result<Change, Error> {
     let mut exif = None;
     let mut at = 2;
     loop {
-        let head = photo.get(at..at + 4).ok_or(Error::Damaged)?;
-        if head[0] != 0xff {
+        let [mark, kind, high, low] = take(photo, at)?;
+        if mark != 0xff {
             return Err(Error::Damaged);
         }
         // The picture itself: the metadata is all before it.
-        if head[1] == 0xda {
+        if kind == 0xda {
             break;
         }
         // Padding before a marker.
-        if head[1] == 0xff {
+        if kind == 0xff {
             at += 1;
             continue;
         }
-        let end = at + 2 + usize::from(u16::from_be_bytes([head[2], head[3]]));
-        let body = photo.get(at + 4..end).ok_or(Error::Damaged)?;
-        if head[1] == 0xe1 && body.starts_with(EXIF) && exif.is_none() {
-            exif = Some((at, end));
+        let length = u16::from_be_bytes([high, low]);
+        if kind == 0xe1 {
+            let mut body = vec![0; length.checked_sub(2).ok_or(Error::Damaged)?.into()];
+            photo.read_exact(&mut body)?;
+            if body.strip_prefix(XMP).is_some_and(sidecar::has_place) {
+                return Err(Error::InXmp);
+            }
+            if exif.is_none()
+                && let Some(block) = body.strip_prefix(EXIF)
+            {
+                exif = Some((at, block.to_vec()));
+            }
         }
-        if head[1] == 0xe1 && body.starts_with(XMP) && sidecar::has_place(&body[XMP.len()..]) {
-            return Err(Error::InXmp);
-        }
-        at = end;
+        at += 2 + u64::from(length);
     }
-    let (start, end) = exif.ok_or(Error::Damaged)?;
-    let block = tiff::with_place(&photo[start + 4 + EXIF.len()..end], place)?;
+    let (start, mut block) = exif.ok_or(Error::Damaged)?;
+    let base = start + 4 + EXIF.len() as u64;
+    let end = base + block.len() as u64;
+    let tiff = Tiff::read(&mut Cursor::new(&block))?;
+    if let Some(filler) = tiff.filler(&block) {
+        let at = filler.next_multiple_of(2);
+        let (bytes, pointer) = tiff.addition(at as u64, place)?;
+        if at + bytes.len() <= block.len() {
+            return Ok(Change::Within {
+                at: base + at as u64,
+                bytes,
+                header: base + HEADER,
+                pointer,
+            });
+        }
+    }
+    block.resize(block.len().next_multiple_of(2), 0);
+    let (addition, pointer) = tiff.addition(block.len() as u64, place)?;
+    block.extend(addition);
+    block[4..8].copy_from_slice(&pointer);
     let length = u16::try_from(2 + EXIF.len() + block.len()).map_err(|_| Error::Full)?;
-    Ok([
-        &photo[..start],
-        &[0xff, 0xe1],
-        &length.to_be_bytes(),
-        EXIF,
-        &block,
-        &photo[end..],
-    ]
-    .concat())
+    Ok(Change::Swap {
+        old: start..end,
+        bytes: [&[0xff, 0xe1], &length.to_be_bytes()[..], EXIF, &block].concat(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
-
     use nom_exif::{Exif, MediaParser, MediaSource};
 
     use super::*;
@@ -130,6 +191,30 @@ mod tests {
         longitude: 151.215_297,
         altitude: Some(-4.5),
     };
+
+    /// The whole file with the change made.
+    fn with_place(photo: &[u8], place: Place) -> Result<Vec<u8>, Error> {
+        let mut file = photo.to_vec();
+        let mut put = |at: usize, bytes: &[u8]| {
+            file.resize(file.len().max(at + bytes.len()), 0);
+            file[at..at + bytes.len()].copy_from_slice(bytes);
+        };
+        match change(Cursor::new(photo), place)? {
+            Change::Within {
+                at,
+                bytes,
+                header,
+                pointer,
+            } => {
+                put(at as usize, &bytes);
+                put(header as usize, &pointer);
+            }
+            Change::Swap { old, bytes } => {
+                file.splice(old.start as usize..old.end as usize, bytes);
+            }
+        }
+        Ok(file)
+    }
 
     /// A TIFF with a capture time, its zone, and a pointer to nothing it
     /// understands, standing in for a maker's note.
@@ -172,7 +257,11 @@ mod tests {
     }
 
     fn jpeg_file() -> Vec<u8> {
-        let block = [EXIF, &tiff_file(true)].concat();
+        jpeg_of(&tiff_file(true))
+    }
+
+    fn jpeg_of(tiff: &[u8]) -> Vec<u8> {
+        let block = [EXIF, tiff].concat();
         let length = u16::try_from(block.len() + 2).expect("small");
         [
             &[0xff, 0xd8, 0xff, 0xe1][..],
@@ -235,6 +324,59 @@ mod tests {
         assert!(tagged.ends_with(&file[file.len() - 9..]));
     }
 
+    #[test]
+    fn a_damaged_entry_is_not_moved_to_the_front() {
+        // A second entry, of no tag or kind there is.
+        let mut file = tiff_file(false);
+        file.splice(8..22, [&[2, 0][..], &file[10..22], &[0; 12]].concat());
+        let tagged = with_place(&file, PLACE).expect("tag");
+        let first = u32::from_le_bytes(tagged[4..8].try_into().expect("four")) as usize;
+        assert_eq!(tagged[first + 2..first + 4], [0x69, 0x87]);
+    }
+
+    #[test]
+    fn a_place_goes_in_the_filler_of_a_camera_that_leaves_no_room() {
+        // As long as the metadata of a Nikon and of a Fujifilm.
+        let filled = |filler: &dyn Fn(usize) -> u8, length: usize| {
+            let mut tiff = tiff_file(false);
+            // The last of its values, the zone, ends here.
+            tiff.truncate(83);
+            tiff.extend((0..length - 83).map(filler));
+            jpeg_of(&tiff)
+        };
+        let count = |i: usize| (i / 2 % 128) as u8 | ((i % 2) as u8) << 7;
+        for file in [filled(&|_| 0, 65_518), filled(&count, 65_440)] {
+            let tagged = with_place(&file, PLACE).expect("tag");
+            assert_eq!(tagged.len(), file.len());
+            assert!((gps(&tagged).0 - PLACE.latitude).abs() < 1e-7);
+            assert_eq!(tagged[20..12 + 83], file[20..12 + 83]);
+            assert_eq!(tagged[1000..], file[1000..]);
+            let again = with_place(&tagged, PLACE).expect("again");
+            assert_eq!(again.len(), file.len());
+        }
+        // What does not repeat may be something.
+        let mut file = filled(&|_| 0, 65_518);
+        file[60_000] = 1;
+        assert!(matches!(with_place(&file, PLACE), Err(Error::Full)));
+    }
+
+    #[test]
+    fn a_small_copy_of_the_picture_is_not_taken_for_filler() {
+        // A second directory at 100 that points to one among the zeros.
+        let mut tiff = tiff_file(false);
+        tiff.resize(65_518, 0);
+        tiff[22..26].copy_from_slice(&100_u32.to_le_bytes());
+        tiff[100] = 2;
+        for (at, tag, value) in [(102, 0x201_u16, 40_000_u32), (114, 0x202, 20_000)] {
+            tiff[at..at + 2].copy_from_slice(&tag.to_le_bytes());
+            tiff[at + 2] = 4;
+            tiff[at + 4] = 1;
+            tiff[at + 8..at + 12].copy_from_slice(&value.to_le_bytes());
+        }
+        let change = change(Cursor::new(jpeg_of(&tiff)), PLACE).expect("tag");
+        assert!(matches!(change, Change::Within { at: 60_012, .. }));
+    }
+
     /// A CR3 as far as its metadata goes: Canon's box in `moov`, holding the
     /// time and the place as TIFFs of their own.
     fn cr3_file(located: bool) -> Vec<u8> {
@@ -246,7 +388,7 @@ mod tests {
         let mut time = tiff_file(true);
         time[4..8].copy_from_slice(&26_u32.to_be_bytes());
         let place = if located {
-            let mut place = tiff::with_place(&tiff_file(true), PLACE).expect("place");
+            let mut place = with_place(&tiff_file(true), PLACE).expect("place");
             place[4..8].copy_from_slice(&256_u32.to_be_bytes());
             place
         } else {
@@ -271,7 +413,7 @@ mod tests {
     #[test]
     fn what_else_the_camera_knew_of_a_place_is_kept() {
         // A compass bearing and no fix.
-        let mut file = tiff::with_place(&tiff_file(false), PLACE).expect("place");
+        let mut file = with_place(&tiff_file(false), PLACE).expect("place");
         let latitude = file[256..]
             .windows(4)
             .position(|entry| entry == [2, 0, 5, 0])
@@ -288,7 +430,7 @@ mod tests {
 
     #[test]
     fn a_broken_or_empty_place_does_not_hide_the_time() {
-        let tagged = tiff::with_place(&tiff_file(false), PLACE).expect("place");
+        let tagged = with_place(&tiff_file(false), PLACE).expect("place");
         let at = |entry: [u8; 4]| {
             let found = tagged[256..].windows(4).position(|bytes| bytes == entry);
             found.expect("entry") + 256

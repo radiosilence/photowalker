@@ -2,14 +2,26 @@
 //! metadata is.
 //!
 //! A TIFF is a directory of entries that point into the file by position. So
-//! the place, and a new copy of the first directory that points to it, go on
-//! the end, and the header is pointed at the copy. All else stays where it is.
+//! the place, and a new copy of the first directory that points to it, go
+//! where nothing else is, and the header is pointed at the copy. All else
+//! stays where it is.
 
-use super::{Error, sidecar};
+use std::io::{Cursor, Read, Seek, SeekFrom};
+
+use super::{
+    Error,
+    read::{Block, Entry, take},
+    sidecar,
+};
 use crate::track::Place;
 
 const GPS: u16 = 0x8825;
 const XMP: u16 = 700;
+/// The entries that point to another directory: Exif, GPS, and Exif's own for
+/// what other programs may rely on.
+const DIRECTORIES: [u16; 3] = [0x8769, GPS, 0xa005];
+/// The pairs that say where a small copy of the picture is, and its length.
+const PICTURES: [(u16, u16); 2] = [(0x201, 0x202), (0x111, 0x117)];
 /// Which way the camera faced, and by which north: all that a new place leaves
 /// true. The rest, such as the map datum, tells of how the old one was found.
 const FACING: [u16; 2] = [16, 17];
@@ -79,78 +91,116 @@ impl Order {
     }
 }
 
-pub fn with_place(file: &[u8], place: Place) -> Result<Vec<u8>, Error> {
-    let order = Order::of(file).ok_or(Error::Damaged)?;
-    // 43 is BigTIFF, whose directories are another shape.
-    if order.read_two(file, 2) != Some(42) {
-        return Err(Error::Damaged);
-    }
-    let start = order.read_four(file, 4).ok_or(Error::Damaged)?;
-    let (mut entries, next) = directory(order, file, start).ok_or(Error::Damaged)?;
-    let tag = |entry: &[u8; ENTRY]| order.read_two(entry, 0).unwrap_or_default();
-    if entries
-        .iter()
-        .any(|e| tag(e) == XMP && xmp_has_place(order, file, e))
-    {
-        return Err(Error::InXmp);
-    }
+/// What a new place needs to know of a TIFF.
+pub struct Tiff {
+    block: Block,
+    first: Vec<Entry>,
+    next: u32,
+    /// The entries of its old GPS directory that stay true.
+    kept: Vec<Entry>,
+}
 
-    let mut out = file.to_vec();
-    // Directories start on an even byte.
-    out.resize(out.len().next_multiple_of(2), 0);
-    let gps = u32::try_from(out.len()).map_err(|_| Error::Full)?;
-    // Their values stay where they are, so the entries can be copied.
-    let kept: Vec<_> = entries
-        .iter()
-        .find(|entry| tag(entry) == GPS)
-        .and_then(|entry| directory(order, file, order.read_four(entry, 8)?))
-        .map(|(old, _)| {
-            old.into_iter()
-                .filter(|entry| FACING.contains(&tag(entry)))
-                .collect()
+impl Tiff {
+    pub fn read(photo: &mut (impl Read + Seek)) -> Result<Self, Error> {
+        let block = Block::open(photo, 0)?;
+        // 43 is BigTIFF, whose directories are another shape.
+        if block.order.read_two(&take::<2>(photo, 2)?, 0) != Some(42) {
+            return Err(Error::Damaged);
+        }
+        let (first, next) = block.first(photo)?;
+        if let Some(entry) = block.entry(&first, XMP) {
+            let mut packet = Vec::new();
+            photo.seek(SeekFrom::Start(block.number(entry, 8).into()))?;
+            let length = block.number(entry, 4).into();
+            photo.by_ref().take(length).read_to_end(&mut packet)?;
+            if sidecar::has_place(&packet) {
+                return Err(Error::InXmp);
+            }
+        }
+        let mut kept = block.below(photo, &first, GPS).unwrap_or_default();
+        kept.retain(|entry| FACING.contains(&block.tag(entry)));
+        Ok(Self {
+            block,
+            first,
+            next,
+            kept,
         })
-        .unwrap_or_default();
-    out.extend(gps_directory(order, gps, place, &kept)?);
+    }
 
-    entries.retain(|entry| tag(entry) != GPS);
-    entries.push(order.entry(GPS, LONG, 1, order.four(gps)));
-    // Readers may search the entries, so they are kept in order.
-    entries.sort_by_key(tag);
-    let first = u32::try_from(out.len()).map_err(|_| Error::Full)?;
-    let count = u16::try_from(entries.len()).map_err(|_| Error::Full)?;
-    out.extend(order.two(count));
-    out.extend(entries.concat());
-    out.extend(order.four(next));
-    out[4..8].copy_from_slice(&order.four(first));
-    Ok(out)
-}
+    /// The place and a new first directory, to stand at `at`, and what the
+    /// header must then say. The values of the old directory's entries stay
+    /// where they are, so the entries can be copied.
+    pub fn addition(&self, at: u64, place: Place) -> Result<(Vec<u8>, [u8; 4]), Error> {
+        let order = self.block.order;
+        let gps = u32::try_from(at).map_err(|_| Error::Full)?;
+        let mut out = gps_directory(order, gps, place, &self.kept)?;
+        let first = u32::try_from(at + out.len() as u64).map_err(|_| Error::Full)?;
 
-/// A directory's entries, and where the next directory is.
-fn directory(order: Order, file: &[u8], start: u32) -> Option<(Vec<[u8; ENTRY]>, u32)> {
-    let start = usize::try_from(start).ok()?;
-    let count = usize::from(order.read_two(file, start)?);
-    let end = start + 2 + count * ENTRY;
-    let (entries, _) = file.get(start + 2..end)?.as_chunks::<ENTRY>();
-    Some((entries.to_vec(), order.read_four(file, end)?))
-}
+        let mut entries = self.first.clone();
+        entries.retain(|entry| self.block.tag(entry) != GPS);
+        // Readers may search the entries, so it goes in order. The rest stay as
+        // the camera had them: a reader can forgive a damaged entry in its
+        // place, and give up on a directory that starts with one.
+        let after = |entry: &Entry| self.block.tag(entry) > GPS;
+        let at = entries.iter().position(after).unwrap_or(entries.len());
+        entries.insert(at, order.entry(GPS, LONG, 1, order.four(gps)));
+        let count = u16::try_from(entries.len()).map_err(|_| Error::Full)?;
+        out.extend(order.two(count));
+        out.extend(entries.concat());
+        out.extend(order.four(self.next));
+        Ok((out, order.four(first)))
+    }
 
-fn xmp_has_place(order: Order, file: &[u8], entry: &[u8]) -> bool {
-    let packet = || {
-        let length = usize::try_from(order.read_four(entry, 4)?).ok()?;
-        let start = usize::try_from(order.read_four(entry, 8)?).ok()?;
-        file.get(start..start.checked_add(length)?)
-    };
-    packet().is_some_and(sidecar::has_place)
+    /// Where the filler at the end of a JPEG's metadata starts, if it has any.
+    ///
+    /// Some cameras make their metadata as long as a JPEG allows whatever is
+    /// in it, Nikon's with zeros and Fujifilm's with a count that starts again
+    /// every 256 bytes. It is filler only if it repeats like that and lies
+    /// past everything the directories point to.
+    pub fn filler(&self, file: &[u8]) -> Option<usize> {
+        let mut photo = Cursor::new(file);
+        let block = &self.block;
+        let mut end = 0;
+        let mut left = vec![(block.start(&mut photo).ok()?, true)];
+        let mut seen = Vec::new();
+        while let Some((at, chained)) = left.pop() {
+            if seen.contains(&at) {
+                return None;
+            }
+            seen.push(at);
+            let (entries, next) = block.directory(&mut photo, at).ok()?;
+            end = end.max(u64::from(at) + 2 + (entries.len() * ENTRY) as u64 + 4);
+            if chained && next != 0 {
+                left.push((next, true));
+            }
+            for entry in &entries {
+                let length = block.length(entry)?;
+                let value = block.number(entry, 8);
+                if length > 4 {
+                    end = end.max(u64::from(value) + length);
+                }
+                if DIRECTORIES.contains(&block.tag(entry)) {
+                    left.push((value, false));
+                }
+            }
+            for (start, length) in PICTURES {
+                if let Some(start) = block.entry(&entries, start)
+                    && let Some(length) = block.entry(&entries, length)
+                {
+                    end = end.max(block.single(start)? + block.single(length)?);
+                }
+            }
+        }
+        let end = usize::try_from(end).ok()?;
+        let tail = file.get(end..)?;
+        let again = tail.get(256..)?;
+        (again.len() >= 256 && again.iter().zip(tail).all(|(a, b)| a == b)).then_some(end)
+    }
 }
 
 /// The GPS directory to stand at `start`, followed by the values that do not
 /// fit in its entries.
-fn gps_directory(
-    order: Order,
-    start: u32,
-    place: Place,
-    kept: &[[u8; ENTRY]],
-) -> Result<Vec<u8>, Error> {
+fn gps_directory(order: Order, start: u32, place: Place, kept: &[Entry]) -> Result<Vec<u8>, Error> {
     let ours = if place.altitude.is_some() { 7 } else { 5 };
     let count = u16::try_from(ours + kept.len()).map_err(|_| Error::Full)?;
     let values = start + 2 + u32::from(count) * 12 + 4;

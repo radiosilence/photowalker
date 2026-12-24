@@ -1,0 +1,1 @@
+- **A walk is read from Strava once.** It is kept for a week, so a dry run and the real one use one request between them, and a run stopped by Strava's limit carries on where it left off. Disconnecting deletes the walks kept.

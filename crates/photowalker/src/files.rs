@@ -1,17 +1,19 @@
 //! Photos as files: finding them, reading when they were taken, and writing
-//! where. Each is replaced whole, so nothing that goes wrong half way can
-//! leave a photo or a sidecar damaged.
+//! where. Nothing that goes wrong half way can leave a photo or a sidecar
+//! damaged: one is replaced whole, or added to where nothing points yet.
 
 use std::{
-    fs::{self, File},
-    io::{BufReader, ErrorKind, Write},
+    fs::{self, File, Metadata},
+    io::{self, BufReader, ErrorKind, Read, Seek, SeekFrom, Write},
+    ops::Range,
+    os::unix::fs::FileExt,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
 use jiff::civil::DateTime;
 use photowalker_core::{
-    photo::{self, Home, Taken, sidecar},
+    photo::{self, Change, Home, Taken, sidecar},
     track::Place,
 };
 
@@ -111,13 +113,49 @@ pub fn read(photo: &Path) -> Result<Taken> {
 
 pub fn write(photo: &Path, place: Place) -> Result<()> {
     match home(photo).context("this kind of file cannot be given a location")? {
-        Home::Inside => replace(photo, &photo::with_place(&fs::read(photo)?, place)?),
+        Home::Inside => match photo::change(BufReader::new(File::open(photo)?), place)? {
+            Change::Within {
+                at,
+                bytes,
+                header,
+                pointer,
+            } => add(photo, at, &bytes, header, pointer),
+            Change::Swap { old, bytes } => replace(photo, |draft| swap(photo, old, &bytes, draft)),
+        },
         Home::Sidecar => {
             let path = sidecar_path(photo);
             let xmp = sidecar::with_place(sidecar_text(&path)?.as_deref(), place)?;
-            replace(&path, xmp.as_bytes())
+            replace(&path, |draft| Ok(draft.write_all(xmp.as_bytes())?))
         }
     }
+}
+
+/// Writes only what is new, which on a camera's card can be a thousandth of
+/// the photo. The disk has it before anything points to it.
+fn add(photo: &Path, at: u64, bytes: &[u8], header: u64, pointer: [u8; 4]) -> Result<()> {
+    if fs::metadata(photo)?.permissions().readonly() {
+        bail!("it is read-only");
+    }
+    let file = File::options().write(true).open(photo)?;
+    let length = file.metadata()?.len();
+    let added = file.write_all_at(bytes, at).and_then(|()| file.sync_all());
+    if let Err(error) = added {
+        // The photo is whole; this takes off what was added to its end.
+        let _ = file.set_len(length);
+        return Err(error.into());
+    }
+    file.write_all_at(&pointer, header)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn swap(photo: &Path, old: Range<u64>, bytes: &[u8], draft: &mut File) -> Result<()> {
+    let mut photo = File::open(photo)?;
+    io::copy(&mut (&photo).take(old.start), draft)?;
+    draft.write_all(bytes)?;
+    photo.seek(SeekFrom::Start(old.end))?;
+    io::copy(&mut photo, draft)?;
+    Ok(())
 }
 
 /// Where Lightroom looks: `IMG_1.xmp` beside `IMG_1.CR3`. One already there in
@@ -139,7 +177,7 @@ fn sidecar_text(path: &Path) -> Result<Option<String>> {
     }
 }
 
-fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+fn replace(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
     // Through a link to the file itself, which would otherwise be replaced by
     // a copy. A link to a disk that is not there must not be taken for a
     // sidecar that does not exist yet.
@@ -157,23 +195,39 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut draft = tempfile::Builder::new()
         .prefix(".photowalker")
         .tempfile_in(folder)?;
-    match fs::metadata(&path) {
-        Ok(old) if old.permissions().readonly() => bail!("it is read-only"),
-        // A copy first, then the new contents, because a copy brings what
-        // else macOS keeps with a file, such as Finder's tags.
-        Ok(_) => {
-            fs::copy(&path, draft.path())?;
-            draft.as_file().set_len(0)?;
-        }
+    let old = fs::metadata(&path).ok();
+    if old.as_ref().is_some_and(|old| old.permissions().readonly()) {
+        bail!("it is read-only");
+    }
+    write(draft.as_file_mut())?;
+    match old {
+        Some(old) => keep(&path, &old, draft.as_file()),
         // A temporary file is its owner's alone; a new sidecar is as readable
         // as any other new file. A camera's card has no permissions to set,
         // and may refuse.
-        Err(_) => drop(draft.as_file().set_permissions(ordinary(folder)?)),
+        None => drop(draft.as_file().set_permissions(ordinary(folder)?)),
     }
-    draft.write_all(bytes)?;
     draft.as_file().sync_all()?;
     draft.persist(&path)?;
     Ok(())
+}
+
+/// Gives a file's replacement what the disk keeps beside its contents: who may
+/// read it, when it was made, and Finder's tags. A disk that has no place for
+/// one of them refuses it, which is no reason not to tag the photo.
+fn keep(path: &Path, old: &Metadata, new: &File) {
+    use xattr::FileExt;
+    let _ = new.set_permissions(old.permissions());
+    for name in xattr::list(path).into_iter().flatten() {
+        if let Ok(Some(value)) = xattr::get(path, &name) {
+            let _ = new.set_xattr(&name, &value);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(made) = old.created() {
+        use std::os::macos::fs::FileTimesExt;
+        let _ = new.set_times(fs::FileTimes::new().set_created(made));
+    }
 }
 
 /// A folder's permissions without the right to enter it.

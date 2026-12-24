@@ -580,6 +580,81 @@ fn tag_writes_into_a_jpeg_and_beside_a_raw_file_and_only_once() {
 }
 
 #[test]
+fn tag_adds_to_a_dng_and_replaces_a_jpeg_that_keeps_what_the_disk_knew_of_it() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let path = |name: &str| home.0.path().join(name);
+    fs::write(path("walk.gpx"), GPX).expect("track");
+    fs::write(path("1.dng"), photo("+02:00")).expect("dng");
+    fs::write(path("2.jpg"), jpeg(&photo("+02:00"))).expect("jpeg");
+    let linked = path("1-linked.dng");
+    fs::hard_link(path("1.dng"), &linked).expect("link");
+    let ours = fs::Permissions::from_mode(0o640);
+    fs::set_permissions(path("2.jpg"), ours).expect("permissions");
+    let marked = xattr::set(path("2.jpg"), "user.colour", b"green").is_ok();
+    #[cfg(target_os = "macos")]
+    let made = {
+        use std::os::macos::fs::FileTimesExt;
+        let made = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+        let file = fs::File::options().write(true).open(path("2.jpg"));
+        let times = fs::FileTimes::new().set_created(made);
+        file.expect("open").set_times(times).expect("times");
+        made
+    };
+    let folder = home.0.path().to_str().expect("text").to_owned();
+    let track = path("walk.gpx");
+    let arguments = ["tag", &folder, "--track", track.to_str().expect("text")];
+    home.run(&strava, &arguments, "").expect("tag");
+
+    // The one file under both names, so it was not replaced.
+    let dng = fs::read(&linked).expect("dng");
+    assert_eq!(dng[8..256], photo("+02:00")[8..]);
+    let taken = photowalker_core::photo::read(std::io::Cursor::new(dng));
+    assert!(taken.expect("read").located);
+    let jpeg = fs::metadata(path("2.jpg")).expect("jpeg");
+    assert_eq!(jpeg.permissions().mode() & 0o777, 0o640);
+    if marked {
+        let mark = xattr::get(path("2.jpg"), "user.colour").expect("mark");
+        assert_eq!(mark.as_deref(), Some(&b"green"[..]));
+    }
+    #[cfg(target_os = "macos")]
+    assert_eq!(jpeg.created().expect("made"), made);
+}
+
+#[test]
+fn a_walk_is_asked_for_once_a_week_and_forgotten_on_leaving() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    let place = || {
+        let output = home.run(&strava, &["match"], "a\t2026-12-15T09:52:30\n");
+        assert!(output.expect("match").contains("place\ta\t30.0"));
+        strava.asked("/activities/7/streams")
+    };
+    assert_eq!((place(), place()), (1, 1));
+    let cache = home.0.path().join("photowalker/cache");
+    let kept = fs::read_dir(&cache).expect("cache").next();
+    let kept = kept.expect("a walk").expect("entry").path();
+    let mode = |path: &Path| fs::metadata(path).expect("mode").permissions().mode() & 0o777;
+    assert_eq!((mode(&cache), mode(&kept)), (0o700, 0o600));
+
+    let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+    let file = fs::File::options().write(true).open(&kept).expect("open");
+    file.set_modified(std::time::SystemTime::now() - week)
+        .expect("age");
+    assert_eq!((place(), place()), (2, 2));
+    fs::write(&kept, "damaged").expect("damage");
+    assert_eq!((place(), place()), (3, 3));
+
+    home.run(&strava, &["disconnect"], "").expect("disconnect");
+    assert!(!cache.exists());
+}
+
+#[test]
+fn a_shell_can_complete_it() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let zsh = home.run(&strava, &["completions", "zsh"], "").expect("zsh");
+    assert!(zsh.starts_with("#compdef photowalker"), "{zsh}");
+}
+
+#[test]
 fn tag_reports_a_file_it_cannot_tag_and_does_the_rest() {
     let (home, strava) = (Home::new(), Strava::start());
     let path = |name: &str| home.0.path().join(name).to_str().expect("text").to_owned();

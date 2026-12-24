@@ -26,7 +26,7 @@ const LATITUDE: u16 = 2;
 /// Canon's box in a CR3 for the metadata.
 const CANON: [u8; 16] = *b"\x85\xc0\xb6\x87\x82\x0f\x11\xe0\x81\x11\xf4\xce\x46\x2b\x6a\x48";
 
-type Entry = [u8; ENTRY];
+pub type Entry = [u8; ENTRY];
 
 /// Reads a photo's metadata. The kind is told from the bytes, not the name.
 pub fn read(mut photo: impl Read + Seek) -> Result<Taken, Error> {
@@ -48,7 +48,7 @@ pub fn read(mut photo: impl Read + Seek) -> Result<Taken, Error> {
     }
 }
 
-fn take<const N: usize>(photo: &mut (impl Read + Seek), at: u64) -> Result<[u8; N], Error> {
+pub fn take<const N: usize>(photo: &mut (impl Read + Seek), at: u64) -> Result<[u8; N], Error> {
     let mut bytes = [0; N];
     photo.seek(SeekFrom::Start(at))?;
     photo.read_exact(&mut bytes)?;
@@ -76,7 +76,7 @@ fn jpeg(photo: &mut (impl Read + Seek), start: u64) -> Result<Taken, Error> {
 
 fn tiff(photo: &mut (impl Read + Seek), base: u64) -> Result<Taken, Error> {
     let block = Block::open(photo, base)?;
-    let first = block.first(photo)?;
+    let (first, _) = block.first(photo)?;
     let exif = block.below(photo, &first, EXIF_DIRECTORY)?;
     // Only the time is needed, so a broken GPS directory is as good as none.
     let gps = block
@@ -105,12 +105,12 @@ fn cr3(photo: &mut (impl Read + Seek)) -> Result<Taken, Error> {
     let mut taken = Taken::default();
     if let Some((base, _)) = find(photo, canon.0 + 16, canon.1, *b"CMT2")? {
         let block = Block::open(photo, base)?;
-        let exif = block.first(photo)?;
+        let (exif, _) = block.first(photo)?;
         (taken.wall, taken.offset) = block.time(photo, &exif);
     }
     if let Some((base, _)) = find(photo, canon.0 + 16, canon.1, *b"CMT4")? {
         let block = Block::open(photo, base)?;
-        let gps = block.first(photo)?;
+        let (gps, _) = block.first(photo)?;
         taken.located = block.located(photo, &gps);
     }
     Ok(taken)
@@ -168,50 +168,87 @@ fn heic(photo: impl Read + Seek) -> Result<Taken, Error> {
 }
 
 /// A TIFF somewhere in a file. Positions inside it count from its start.
-struct Block {
+pub struct Block {
     base: u64,
-    order: Order,
+    pub order: Order,
 }
 
 impl Block {
-    fn open(photo: &mut (impl Read + Seek), base: u64) -> Result<Self, Error> {
+    pub fn open(photo: &mut (impl Read + Seek), base: u64) -> Result<Self, Error> {
         let order = Order::of(&take::<2>(photo, base)?).ok_or(Error::Damaged)?;
         Ok(Self { base, order })
     }
 
-    fn number(&self, bytes: &[u8], at: usize) -> u32 {
+    pub fn number(&self, bytes: &[u8], at: usize) -> u32 {
         self.order.read_four(bytes, at).unwrap_or_default()
     }
 
-    fn first(&self, photo: &mut (impl Read + Seek)) -> Result<Vec<Entry>, Error> {
-        let start = take::<4>(photo, self.base + 4)?;
-        self.directory(photo, self.number(&start, 0))
+    /// Where the first directory is.
+    pub fn start(&self, photo: &mut (impl Read + Seek)) -> Result<u32, Error> {
+        Ok(self.number(&take::<4>(photo, self.base + 4)?, 0))
     }
 
-    fn directory(&self, photo: &mut (impl Read + Seek), at: u32) -> Result<Vec<Entry>, Error> {
-        let at = self.base + u64::from(at);
-        let count = take::<2>(photo, at)?;
+    pub fn first(&self, photo: &mut (impl Read + Seek)) -> Result<(Vec<Entry>, u32), Error> {
+        let start = self.start(photo)?;
+        self.directory(photo, start)
+    }
+
+    /// A directory's entries, and where the next directory is.
+    pub fn directory(
+        &self,
+        photo: &mut (impl Read + Seek),
+        at: u32,
+    ) -> Result<(Vec<Entry>, u32), Error> {
+        let count = take::<2>(photo, self.base + u64::from(at))?;
         let count = usize::from(self.order.read_two(&count, 0).unwrap_or_default());
-        let mut bytes = vec![0; count * ENTRY];
+        let mut bytes = vec![0; count * ENTRY + 4];
         photo.read_exact(&mut bytes)?;
-        Ok(bytes.as_chunks::<ENTRY>().0.to_vec())
+        let (entries, next) = bytes.split_at(count * ENTRY);
+        Ok((
+            entries.as_chunks::<ENTRY>().0.to_vec(),
+            self.number(next, 0),
+        ))
     }
 
-    fn entry<'a>(&self, directory: &'a [Entry], tag: u16) -> Option<&'a Entry> {
-        directory
-            .iter()
-            .find(|entry| self.order.read_two(*entry, 0) == Some(tag))
+    pub fn tag(&self, entry: &Entry) -> u16 {
+        self.order.read_two(entry, 0).unwrap_or_default()
+    }
+
+    /// How many bytes an entry's values take. None is a kind of value that
+    /// TIFF does not have.
+    pub fn length(&self, entry: &Entry) -> Option<u64> {
+        let each = match self.order.read_two(entry, 2)? {
+            1 | 2 | 6 | 7 => 1,
+            3 | 8 => 2,
+            4 | 9 | 11 | 13 => 4,
+            5 | 10 | 12 => 8,
+            _ => return None,
+        };
+        Some(each * u64::from(self.number(entry, 4)))
+    }
+
+    /// The number an entry holds, when it holds one and in itself.
+    pub fn single(&self, entry: &Entry) -> Option<u64> {
+        match (self.order.read_two(entry, 2)?, self.number(entry, 4)) {
+            (3, 1) => self.order.read_two(entry, 8).map(u64::from),
+            (4, 1) => Some(self.number(entry, 8).into()),
+            _ => None,
+        }
+    }
+
+    pub fn entry<'a>(&self, directory: &'a [Entry], tag: u16) -> Option<&'a Entry> {
+        directory.iter().find(|entry| self.tag(entry) == tag)
     }
 
     /// The directory an entry points to; empty when there is no such entry.
-    fn below(
+    pub fn below(
         &self,
         photo: &mut (impl Read + Seek),
         directory: &[Entry],
         tag: u16,
     ) -> Result<Vec<Entry>, Error> {
         match self.entry(directory, tag) {
-            Some(entry) => self.directory(photo, self.number(entry, 8)),
+            Some(entry) => Ok(self.directory(photo, self.number(entry, 8))?.0),
             None => Ok(Vec::new()),
         }
     }

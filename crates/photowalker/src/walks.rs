@@ -12,7 +12,11 @@ use photowalker_core::{
     trackfile,
 };
 
-use crate::{credentials::Credentials, strava::Strava};
+use crate::{
+    cache::Cache,
+    credentials::Credentials,
+    strava::{Strava, Streams},
+};
 
 /// How many walks may fail to download before the rest are not asked for.
 const PATIENCE: usize = 3;
@@ -115,15 +119,27 @@ fn on_strava(photos: &[Photo], options: &Options) -> Result<Outcome> {
         }
         None => Default::default(),
     };
+    // Only a help: without it every walk is asked for.
+    let cache = Cache::open().ok();
     let mut failures = 0;
     matching::place(photos, &walks, options, |walk| {
-        // Each walk is a request, and Strava allows a hundred a quarter of an
-        // hour. Once it has stopped answering, asking on only uses up more.
+        let (id, walk) = (ids[walk], &walks[walk]);
+        // One cropped on Strava since is another walk.
+        let name = format!("{id}-{}-{}.json", walk.start, walk.end);
+        if let Some(streams) = cache.as_ref().and_then(|cache| cache.get::<Streams>(&name)) {
+            return Ok(streams.track(walk.start));
+        }
+        // Each is a request, and Strava allows a hundred a quarter of an hour.
+        // Once it has stopped answering, asking on only uses up more.
         if failures >= PATIENCE {
             bail!("Strava stopped answering");
         }
-        let track = strava.track(&credentials, ids[walk], walks[walk].start);
-        failures += usize::from(track.is_err());
-        track
+        let streams = strava.streams(&credentials, id);
+        failures += usize::from(streams.is_err());
+        let streams = streams?;
+        if let Some(cache) = &cache {
+            let _ = cache.put(&name, &streams);
+        }
+        Ok(streams.track(walk.start))
     })
 }

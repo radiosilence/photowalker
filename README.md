@@ -4,7 +4,7 @@ Geotags photos from a recorded walk, by matching when each was taken to where yo
 
 With Strava there is no cable: the watch syncs as it always does; you select the photos, choose **Geotag from Strava**, check what it found and press **Geotag**.
 
-The plug-in needs **Lightroom Classic** on macOS. The cloud Lightroom (once called Lightroom CC) has no plug-ins; use the command on the files before importing them.
+The plug-in needs **Lightroom Classic** on macOS. The cloud Lightroom (once called Lightroom CC) has no plug-ins; use [the command](#at-a-terminal) on the files before importing them.
 
 ## Setting up
 
@@ -43,30 +43,43 @@ photowalker tag ~/Pictures/cairo                      # walks from Strava
 photowalker tag ~/Pictures/cairo --track walk.gpx     # or from files; --track repeats
 photowalker tag *.JPG --track walk.fit --dry-run      # say where each would go, write nothing
 photowalker connect                                   # sign in to Strava
+photowalker completions zsh                           # or bash, fish, elvish, powershell
 ```
+
+Point it at everything if that is easier: photos taken away from any walk are left as they are. Strava is asked once for the list of walks between the first photo and the last, 200 to a request, and then once for each walk that has photos on it. It allows a hundred requests a quarter of an hour; past that, run the same command again later and it carries on from where it stopped.
 
 Folders are searched all the way down, except for those that belong to an app, such as a Photos library or Lightroom's previews. `--clock`, `--fast` and `--slack` do what **Adjust** does, and `--replace` changes locations photos already have.
 
 | Kind | Where the location goes |
 |---|---|
-| JPEG, DNG, TIFF | Into the file's own metadata; the picture is untouched |
+| JPEG, DNG, TIFF | Into the file's own metadata; the picture and the rest of the metadata are untouched |
 | RAF, CR2, CR3, NEF, NRW, ARW, SR2, SRF, ORF, ORI, RW2, RWL, PEF, SRW, IIQ, 3FR, ERF, GPR | Into the `.xmp` sidecar beside it, keeping any edits there. The raw file is never written |
 | HEIC and the rest | Nowhere: it says so. The plug-in can place these, since Lightroom holds the location |
 
-A camera's card can be tagged before importing from it. Lightroom reads locations when it imports. For photos already in its catalogue use the plug-in, or **Metadata > Read Metadata from File**, which also replaces edits not yet saved to the file.
+### From the camera to Lightroom
+
+Put the card in the computer, or plug the camera in, and tag the photos where they are:
+
+```sh
+photowalker tag /Volumes/CARD/DCIM
+```
+
+Then import them. Only a few kilobytes of each photo are read, and only the location is written, so a slow card does not matter much; the exception is a JPEG with no room in its metadata, which is written out again whole. Many cameras do not appear as a disk over USB: copy the photos to a folder with Image Capture, which comes with macOS, and tag that.
+
+Lightroom reads locations when it imports. For photos already in its catalogue use the plug-in, or **Metadata > Read Metadata from File**, which also replaces edits not yet saved to the file.
 
 ## How it is put together
 
 | Path | What |
 |---|---|
 | `crates/photowalker-core` | Everything that decides, with no I/O: `track.rs` and `trackfile.rs` (where someone was), `clock.rs` and `matching.rs` (which walk a photo is on), `photo/` (reading and writing a photo's metadata) |
-| `crates/photowalker` | The command. `walks.rs` gets walks from Strava (`strava.rs`, `connect.rs`, `credentials.rs`) or files; `tag.rs` and `files.rs` are the terminal's side, `lightroom.rs` the plug-in's |
+| `crates/photowalker` | The command. `walks.rs` gets walks from Strava (`strava.rs`, `cache.rs`, `connect.rs`, `credentials.rs`) or files; `tag.rs` and `files.rs` are the terminal's side, `lightroom.rs` the plug-in's |
 | `crates/photowalker-auth` | The service that signs users in to Strava, holding the shared app's secret, and the Pulumi package that deploys it. Its [README](https://github.com/radiosilence/photowalker/blob/main/crates/photowalker-auth/README.md) has the rest |
 | `lightroom/photowalker.lrplugin` | The plug-in: menus, dialogs and writing to the catalogue |
 | `crates/photowalker/tests` | The command and the plug-in's Lua against a stand-in for Strava |
 
 ## Privacy
 
-It talks to Strava and to photowalker's sign-in service, only when asked, and to neither when given track files. The service adds the Strava app's secret when you connect, when the sign-in is renewed and when you disconnect: it sees the sign-in as it passes and stores nothing, and never sees your walks. With `--own-app` it is not used. Capture times and photos never leave the computer: Strava is asked for the activities between two dates. The sign-in, and your own app's secret if you use one, are in `~/.config/photowalker/credentials.json`, readable by you alone; **Disconnect** revokes and deletes them.
+It talks to Strava and to photowalker's sign-in service, only when asked, and to neither when given track files. The service adds the Strava app's secret when you connect, when the sign-in is renewed and when you disconnect: it sees the sign-in as it passes and stores nothing, and never sees your walks. With `--own-app` it is not used. Walks read from Strava are kept in `~/.cache/photowalker` for a week, the longest Strava allows, so that a dry run and the real one read each once; the next run after that deletes them. Capture times and photos never leave the computer: Strava is asked for the activities between two dates. The sign-in, and your own app's secret if you use one, are in `~/.config/photowalker/credentials.json`, readable by you alone, as the walks are; **Disconnect** revokes the sign-in and deletes it all.
 
 MIT. Not affiliated with Strava, Garmin or Adobe.

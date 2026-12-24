@@ -1,0 +1,1 @@
+- **A tagged JPEG keeps its creation date.** It became the time of tagging, which changed the order of photos sorted by it.
