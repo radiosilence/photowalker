@@ -1,0 +1,1 @@
+- **More raw files can be tagged.** Olympus, Panasonic, Leica, Hasselblad and others join Fujifilm, Canon, Nikon and Sony, and a camera's card can be tagged before importing from it.

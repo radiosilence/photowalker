@@ -45,7 +45,8 @@ pub enum Home {
 pub fn home(extension: &str) -> Option<Home> {
     match extension.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" | "dng" | "tif" | "tiff" => Some(Home::Inside),
-        "cr2" | "cr3" | "nef" | "arw" | "raf" | "pef" | "srw" | "iiq" => Some(Home::Sidecar),
+        "raf" | "cr2" | "cr3" | "nef" | "nrw" | "arw" | "sr2" | "srf" | "orf" | "ori" | "rw2"
+        | "rwl" | "pef" | "srw" | "iiq" | "3fr" | "erf" | "gpr" => Some(Home::Sidecar),
         _ => None,
     }
 }

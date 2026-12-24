@@ -166,8 +166,9 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
             draft.as_file().set_len(0)?;
         }
         // A temporary file is its owner's alone; a new sidecar is as readable
-        // as any other new file.
-        Err(_) => draft.as_file().set_permissions(ordinary(folder)?)?,
+        // as any other new file. A camera's card has no permissions to set,
+        // and may refuse.
+        Err(_) => drop(draft.as_file().set_permissions(ordinary(folder)?)),
     }
     draft.write_all(bytes)?;
     draft.as_file().sync_all()?;

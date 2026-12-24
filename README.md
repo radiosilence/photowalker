@@ -49,10 +49,10 @@ Folders are searched all the way down, except for those that belong to an app, s
 | Kind | Where the location goes |
 |---|---|
 | JPEG, DNG, TIFF | Into the file's own metadata; the picture is untouched |
-| CR2, CR3, NEF, ARW, RAF, PEF, SRW, IIQ | Into the `.xmp` sidecar beside it, keeping any edits there. The raw file is never written |
+| RAF, CR2, CR3, NEF, NRW, ARW, SR2, SRF, ORF, ORI, RW2, RWL, PEF, SRW, IIQ, 3FR, ERF, GPR | Into the `.xmp` sidecar beside it, keeping any edits there. The raw file is never written |
 | HEIC and the rest | Nowhere: it says so. The plug-in can place these, since Lightroom holds the location |
 
-Lightroom reads this when it imports. For photos already in its catalogue use the plug-in, or **Metadata > Read Metadata from File**, which also replaces edits not yet saved to the file.
+A camera's card can be tagged before importing from it. Lightroom reads locations when it imports. For photos already in its catalogue use the plug-in, or **Metadata > Read Metadata from File**, which also replaces edits not yet saved to the file.
 
 ## How it is put together
 
