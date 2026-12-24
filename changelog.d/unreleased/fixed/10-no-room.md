@@ -1,0 +1,1 @@
+- **JPEGs from recent Nikon and Fujifilm cameras can be tagged.** These cameras fill their metadata up to the longest a JPEG allows, and were refused with "it has no room for a location". The location now goes in the filler.

@@ -32,11 +32,14 @@ mise run plugin:install   # build it and install it into Lightroom Classic, on a
 ## Invariants
 
 - **`photowalker-core` does no I/O.** Bytes and values in, values out. Both front ends, `tag` and the plug-in's `match`, place photos through `walks::Matching`, so neither can differ from the other.
-- **A raw file is never written.** Its location goes in the sidecar, where only the location changes. In a JPEG, DNG or TIFF nothing moves: the place is added at the end of the metadata and pointed to. Every file is replaced whole, by a rename.
+- **A raw file is never written.** Its location goes in the sidecar, where only the location changes. In a JPEG, DNG or TIFF nothing in the metadata moves: the place is added after the rest, or in the filler some cameras leave there, and pointed to.
+- **A photo is whole at every moment.** Where the place fits without moving the picture, only it is written, and the header is pointed at it once the disk has it. Otherwise the file is replaced by a rename, with its creation date, permissions and Finder tags.
+- **Filler is only what repeats** every 256 bytes past everything the directories point to. Anything else is some camera's data.
 - **The Lua holds no logic.** Lightroom's Lua cannot be tested in Lightroom from here, so it passes capture times to the program and shows what comes back. `crates/photowalker/tests/end_to_end.rs` runs it against `tests/lightroom.lua`, a stand-in for the SDK written from Adobe's reference; nothing in CI proves it against Lightroom itself.
 - **A capture time is what the camera's clock showed.** Any zone Lightroom puts after it is dropped, since Adobe does not say what it means; the zone the camera recorded is read from the file. `clock.rs` works out which to believe.
 - **A photo is never placed by guesswork.** Across a long gap in a walk, or away from any walk, it gets no location; a clock that could be read two ways is said to be, however few photos the other fits.
 - **Strava's refresh token is saved the moment it changes.** Strava forgets the old one at once, so a lost one means signing in again.
+- **Nothing from Strava is kept for more than seven days,** its [API policy](https://www.strava.com/legal/api_policy)'s limit. `cache.rs` deletes what is older whenever it is opened.
 - **The secret never appears in an argument, an error or `Debug`,** and never the plug-in: `connect --own-app` reads it from a terminal, and the shared app's stays in photowalker-auth.
 - **photowalker-auth stores and logs no code or token,** and sends the secret only to Strava. It passes on two grants and a revocation, never the rest of Strava's API.
 - **`Cargo.toml` and `Info.lua` state one version;** `release:bump` moves the second and a test compares them.

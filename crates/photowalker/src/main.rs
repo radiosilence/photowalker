@@ -1,6 +1,7 @@
 //! `photowalker`: geotags photos from walks, at a terminal and for the
 //! Lightroom plug-in, which runs it and holds no logic of its own.
 
+mod cache;
 mod connect;
 mod credentials;
 mod files;
@@ -15,9 +16,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 
 use crate::{
+    cache::Cache,
     credentials::{App, Credentials},
     strava::Strava,
     tag::Tag,
@@ -54,6 +57,8 @@ enum Command {
     /// if known, file, with tabs between; writes lines of `place`, id,
     /// latitude, longitude and altitude, and of `say` and a sentence
     Match(Matching),
+    /// Print a shell's completions
+    Completions { shell: Shell },
 }
 
 fn main() -> ExitCode {
@@ -81,11 +86,13 @@ fn run(command: Command) -> Result<()> {
             None => println!("Not connected"),
         },
         Command::Disconnect => {
+            // Whether or not they could be deleted, the sign-in goes too.
+            let walks = Cache::forget().context("deleting the walks kept from Strava");
             let mut credentials = match Credentials::load() {
                 Ok(Some(credentials)) => credentials,
                 Ok(None) => {
                     println!("Not connected");
-                    return Ok(());
+                    return walks;
                 }
                 // Damaged, it can still hold the app's secret.
                 Err(error) => {
@@ -101,10 +108,14 @@ fn run(command: Command) -> Result<()> {
                 .and_then(|()| strava.revoke(&credentials));
             Credentials::forget()?;
             revoked.context("forgotten here, but remove it at strava.com/settings/apps too")?;
+            walks?;
             println!("Not connected");
         }
         Command::Tag(tag) => tag.run()?,
         Command::Match(matching) => lightroom::run(&matching)?,
+        Command::Completions { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "photowalker", &mut io::stdout());
+        }
     }
     Ok(())
 }

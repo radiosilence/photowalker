@@ -1,0 +1,1 @@
+- **Metadata with a damaged entry stays readable.** The entry could be moved to the front, where some programs then ignored all of the photo's metadata.

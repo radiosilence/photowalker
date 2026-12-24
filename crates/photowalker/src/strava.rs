@@ -16,7 +16,7 @@ use reqwest::{
     StatusCode,
     blocking::{Client, RequestBuilder, Response},
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
 use crate::credentials::{App, Credentials, Tokens};
@@ -78,13 +78,14 @@ struct Summary {
     start_latlng: Option<Vec<f64>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Stream<T> {
     data: Vec<T>,
 }
 
-#[derive(Deserialize)]
-struct Streams {
+/// Where a walk went, as Strava tells it: a list of each kind of number.
+#[derive(Deserialize, Serialize)]
+pub struct Streams {
     time: Option<Stream<i64>>,
     latlng: Option<Stream<[f64; 2]>>,
     altitude: Option<Stream<f64>>,
@@ -233,33 +234,13 @@ impl Strava {
         Ok(walks)
     }
 
-    pub fn track(&self, credentials: &Credentials, id: u64, start: i64) -> Result<Track> {
+    pub fn streams(&self, credentials: &Credentials, id: u64) -> Result<Streams> {
         let request = self
             .http
             .get(format!("{}/activities/{}/streams", self.api, id))
             .bearer_auth(&credentials.tokens.access)
             .query(&[("keys", "time,latlng,altitude"), ("key_by_type", "true")]);
-        let streams: Streams = read(request)?;
-        let (Some(time), Some(latlng)) = (streams.time, streams.latlng) else {
-            return Ok(Track::new(Vec::new()));
-        };
-        let altitude = streams
-            .altitude
-            .map(|stream| stream.data)
-            .unwrap_or_default();
-        let points = time.data.into_iter().zip(latlng.data).enumerate();
-        Ok(Track::new(
-            points
-                .map(|(i, (seconds, [latitude, longitude]))| {
-                    let place = Place {
-                        latitude,
-                        longitude,
-                        altitude: altitude.get(i).copied(),
-                    };
-                    (start + seconds * 1000, place)
-                })
-                .collect(),
-        ))
+        read(request)
     }
 
     fn token(&self, app: Option<&App>, grant: &[(&str, &str)]) -> Result<TokenAnswer> {
@@ -317,6 +298,36 @@ impl Strava {
     }
 }
 
+impl Streams {
+    /// Whether it says where the walk went. Strava can answer before it has
+    /// finished with an activity, and the next answer may be better.
+    pub fn is_whole(&self) -> bool {
+        self.time.as_ref().is_some_and(|time| !time.data.is_empty())
+            && self.latlng.as_ref().is_some_and(|at| !at.data.is_empty())
+    }
+
+    /// Its points, for a walk that started at `start`.
+    pub fn track(self, start: i64) -> Track {
+        let (Some(time), Some(latlng)) = (self.time, self.latlng) else {
+            return Track::new(Vec::new());
+        };
+        let altitude = self.altitude.map(|stream| stream.data).unwrap_or_default();
+        let points = time.data.into_iter().zip(latlng.data).enumerate();
+        Track::new(
+            points
+                .map(|(i, (seconds, [latitude, longitude]))| {
+                    let place = Place {
+                        latitude,
+                        longitude,
+                        altitude: altitude.get(i).copied(),
+                    };
+                    (start + seconds * 1000, place)
+                })
+                .collect(),
+        )
+    }
+}
+
 fn read<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
     parse(send(request)?)
 }
@@ -352,5 +363,29 @@ fn checked(answer: Response) -> Result<Response> {
     match answer.json::<Fault>() {
         Ok(fault) => bail!("Strava answered {status}: {}", fault.message),
         Err(_) => bail!("Strava answered {status}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_with_no_route_in_it_is_not_worth_keeping() {
+        let whole = |text| {
+            serde_json::from_str::<Streams>(text)
+                .expect("streams")
+                .is_whole()
+        };
+        assert!(whole(
+            r#"{"time": {"data": [0]}, "latlng": {"data": [[30.0, 31.0]]}}"#
+        ));
+        for answer in [
+            "{}",
+            r#"{"time": {"data": [0]}}"#,
+            r#"{"time": {"data": []}, "latlng": {"data": []}}"#,
+        ] {
+            assert!(!whole(answer), "{answer}");
+        }
     }
 }

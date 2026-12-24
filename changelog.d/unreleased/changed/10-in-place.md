@@ -1,0 +1,1 @@
+- **Tagging on a camera's card is much quicker.** A DNG, a TIFF, or a JPEG from a camera that leaves room in its metadata has only the location written to it, a few hundred bytes, where the whole photo was read twice and written twice. Other JPEGs are read and written once.

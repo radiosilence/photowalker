@@ -1,0 +1,1 @@
+- **Shells can complete the command.** `photowalker completions zsh` prints the completions, for bash, fish, elvish and PowerShell too.

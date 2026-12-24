@@ -16,6 +16,7 @@ workspace = true
 photowalker-core.workspace = true
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+clap_complete = "4.6.12"
 getrandom = "0.4.4"
 # With its own time zones, for a system that has none, where a walk's local time
 # would otherwise be taken for UTC and nothing said.
@@ -27,6 +28,10 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 url = "2.5.9"
+xattr = "1.7.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+exacl = "0.13.0"
 
 [dev-dependencies]
 mlua = { version = "0.12.3", features = ["lua51", "vendored"] }
