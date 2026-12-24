@@ -20,7 +20,7 @@ photowalker-auth has a version of its own, in its `Cargo.toml`, its `package.jso
 
 ## CI/CD
 
-`.github/workflows/ci-cd.yml`, ending in `Checks`. A pull request runs `mise run check` on Linux; main also audits, builds the plug-in on macOS, unsigned unless it is a release, and builds the sign-in service's image.
+`.github/workflows/ci-cd.yml`, ending in `Checks`. A pull request runs `mise run check` on Linux; main also audits, builds the plug-in on macOS, unsigned unless it is a release, and builds the command and the sign-in service for Linux. A release does not wait for the Mac: `Checks` leaves the plug-in out, and `plugin-asset` adds it afterwards and marks the release as the latest. If that build fails, re-run the release run's failed jobs, and only those. Code that only macOS compiles is first built on main, so after changing any, let main's plug-in job pass before releasing.
 
 ## Check
 
