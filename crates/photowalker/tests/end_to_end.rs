@@ -480,6 +480,17 @@ fn photo(offset: &str) -> Vec<u8> {
     file
 }
 
+/// Gives `photo` a first directory that names the camera.
+fn by(camera: &str, mut photo: Vec<u8>) -> Vec<u8> {
+    let exif = photo[10..22].to_vec();
+    photo[4..8].copy_from_slice(&256_u32.to_be_bytes());
+    let length = u32::try_from(camera.len() + 1).expect("short");
+    photo.extend([0, 2, 1, 0x10, 0, 2]);
+    photo.extend([length, 256 + 30].map(u32::to_be_bytes).concat());
+    photo.extend([&exif[..], &[0; 4], camera.as_bytes(), &[0]].concat());
+    photo
+}
+
 fn jpeg(tiff: &[u8]) -> Vec<u8> {
     let length = u16::try_from(tiff.len() + 8).expect("small");
     [
@@ -490,6 +501,20 @@ fn jpeg(tiff: &[u8]) -> Vec<u8> {
         b"\xff\xda\0\x02picture\xff\xd9",
     ]
     .concat()
+}
+
+#[test]
+fn the_plug_in_reads_the_clock_from_located_photos_too() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    // The first was on the walk by local time; the second would be by London's.
+    let photos = "{
+        { dateTimeOriginalISO8601 = '2026-12-15T09:52:00', gps = { latitude = 1, longitude = 1 } },
+        { dateTimeOriginalISO8601 = '2026-12-15T07:52:00' },
+    }";
+    let lua = lightroom(&home, &strava, photos, "{ 'cancel' }");
+    let shown = geotag(&lua, "FromStrava");
+    assert_eq!(latitude(&lua, 2), None, "{shown}");
+    assert!(shown.contains("No photo without a location"), "{shown}");
 }
 
 #[test]
@@ -629,6 +654,54 @@ fn tag_adds_to_a_dng_and_replaces_a_jpeg_that_keeps_what_the_disk_knew_of_it() {
         let kept = exacl::getfacl(path("2.jpg"), None).expect("list");
         assert!(!kept.is_empty() && kept == others);
     }
+}
+
+#[test]
+fn tag_leaves_photos_alone_while_their_cameras_clock_is_in_doubt() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let folder = home.0.path().join("photos");
+    fs::create_dir(&folder).expect("folder");
+    let track = home.0.path().join("walk.gpx");
+    fs::write(&track, GPX).expect("track");
+    // Neither camera records a zone. The phone is on the walk's local time, and
+    // so is the camera in one photo; in two it is an hour ahead.
+    for (name, camera, hour) in [
+        ("1", "GR III", b"09"),
+        ("2", "GR III", b"10"),
+        ("3", "GR III", b"10"),
+        ("4", "Phone", b"09"),
+    ] {
+        let mut raw = by(camera, photo("\0\0\0\0\0\0"));
+        raw[67..69].copy_from_slice(hour);
+        fs::write(folder.join(name).with_extension("arw"), raw).expect("raw");
+    }
+    let placed = || {
+        let names = ["1", "2", "3", "4"].into_iter();
+        let placed = |name: &&str| folder.join(name).with_extension("xmp").exists();
+        names.filter(placed).collect::<Vec<_>>()
+    };
+    let (folder_name, track) = (folder.to_str().expect("text"), track.to_str());
+    let arguments = ["tag", folder_name, "--track", track.expect("text")];
+    let options = "1 photo is left alone, since the clock of GR III is in doubt. It may have been one of these, or something else that --clock and --fast can say. Look at the places with --dry-run first:\n  --camera 'GR III' --clock walk\n  --camera 'GR III' --clock walk --fast 1h";
+    let looked = home.run(&strava, &[&arguments[..], &["-n"]].concat(), "");
+    assert!(
+        looked.as_ref().is_ok_and(|said| said.contains(options)),
+        "{looked:?}"
+    );
+    assert!(placed().is_empty());
+    let refused = home.run(&strava, &arguments, "").expect_err("in doubt");
+    assert!(refused.contains(options), "{refused}");
+    assert_eq!(placed(), ["4"]);
+    let unknown = home.run(&strava, &[&arguments[..], &["--camera", "GR"]].concat(), "");
+    let unknown = unknown.expect_err("no such camera");
+    assert!(
+        unknown.contains("No photo there is by GR. They are by GR III, Phone."),
+        "{unknown}"
+    );
+    let told = ["--camera", "gr iii", "--clock", "walk", "--fast", "1h"];
+    home.run(&strava, &[&arguments[..], &told].concat(), "")
+        .expect("tag");
+    assert_eq!(placed(), ["2", "3", "4"]);
 }
 
 #[test]
@@ -789,7 +862,7 @@ fn a_correction_is_used_after_the_field_was_once_left_empty() {
     let answers = "{ 'other', { fast = false }, 'other', { fast = 120 }, 'cancel' }";
     let lua = lightroom(&home, &strava, photos, answers);
     let shown = geotag(&lua, "FromStrava");
-    assert!(shown.contains("120 s fast"), "{shown}");
+    assert!(shown.contains("2m fast"), "{shown}");
 }
 
 #[test]

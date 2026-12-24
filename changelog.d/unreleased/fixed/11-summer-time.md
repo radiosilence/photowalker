@@ -1,0 +1,1 @@
+- **A camera that missed the end of summer time is noticed in photos from both sides of it.** Those from after the change were left out without a word.

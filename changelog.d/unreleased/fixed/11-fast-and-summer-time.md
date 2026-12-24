@@ -1,0 +1,1 @@
+- **`--fast` allows for summer time on the right date.** It was worked out from the date the camera showed, so an error that crossed a clock change put photos an hour out.
