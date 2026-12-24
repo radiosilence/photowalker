@@ -692,6 +692,12 @@ fn tag_leaves_photos_alone_while_their_cameras_clock_is_in_doubt() {
     let refused = home.run(&strava, &arguments, "").expect_err("in doubt");
     assert!(refused.contains(options), "{refused}");
     assert_eq!(placed(), ["4"]);
+    let unknown = home.run(&strava, &[&arguments[..], &["--camera", "GR"]].concat(), "");
+    let unknown = unknown.expect_err("no such camera");
+    assert!(
+        unknown.contains("No photo there is by GR. They are by GR III, Phone."),
+        "{unknown}"
+    );
     let told = ["--camera", "gr iii", "--clock", "walk", "--fast", "1h"];
     home.run(&strava, &[&arguments[..], &told].concat(), "")
         .expect("tag");

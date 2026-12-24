@@ -1,6 +1,6 @@
 //! `photowalker tag`: geotags photo files without Lightroom.
 
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use anyhow::{Result, bail};
 use clap::Args;
@@ -37,6 +37,7 @@ impl Tag {
 
         let mut photos = Vec::new();
         let (mut located, mut undated) = (0, 0);
+        let mut others = BTreeSet::new();
         for (path, taken) in paths.iter().zip(read) {
             let Taken {
                 wall,
@@ -56,6 +57,7 @@ impl Tag {
                     .unwrap_or_default()
                     .eq_ignore_ascii_case(wanted)
             {
+                others.insert(camera.unwrap_or("a camera without a name".into()));
                 continue;
             }
             let settled = settled && !self.replace;
@@ -73,13 +75,31 @@ impl Tag {
                 None => undated += usize::from(!settled),
             }
         }
-        let mut in_doubt = Vec::new();
+        let mut problems = Vec::new();
+        if let Some(wanted) = &self.camera
+            && photos.is_empty()
+            && located + undated == 0
+            && !others.is_empty()
+        {
+            let others: Vec<_> = others.into_iter().collect();
+            problems.push(format!(
+                "No photo there is by {wanted}. They are by {}.",
+                others.join(", ")
+            ));
+        }
         if photos.iter().any(|(_, photo)| !photo.settled) {
             let (paths, photos): (Vec<_>, Vec<_>) = photos.into_iter().unzip();
             let outcome = self.matching.place(&photos)?;
             println!("{}", outcome.summary);
             let several = photos.iter().any(|photo| photo.camera != photos[0].camera);
-            in_doubt.extend(outcome.doubts.iter().map(|doubt| about(doubt, several)));
+            for doubt in &outcome.doubts {
+                let about = about(doubt, several);
+                if self.dry_run {
+                    println!("{about}");
+                } else {
+                    problems.push(about);
+                }
+            }
             if self.dry_run {
                 for (photo, place) in &outcome.placed {
                     let path = paths[*photo].display();
@@ -119,20 +139,15 @@ impl Tag {
         if paths.is_empty() {
             println!("No photos there.");
         }
-        if self.dry_run {
-            for doubt in in_doubt.drain(..) {
-                println!("{doubt}");
-            }
-        }
         if !failures.is_empty() {
-            in_doubt.push(format!(
+            problems.push(format!(
                 "{} failed:\n{}",
                 failures.len(),
                 failures.join("\n")
             ));
         }
-        if !in_doubt.is_empty() {
-            bail!(in_doubt.join("\n"));
+        if !problems.is_empty() {
+            bail!(problems.join("\n"));
         }
         Ok(())
     }

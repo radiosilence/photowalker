@@ -6,6 +6,8 @@
 //! walk, which looks right until someone checks. So each likely setting is
 //! tried, and the one that puts most photos inside a walk is used.
 
+use std::collections::BTreeSet;
+
 use jiff::{
     Span, SpanRound, Unit,
     civil::{DateTime, date},
@@ -43,13 +45,16 @@ impl Clock {
     /// A clock nobody changed when summer time began or ended. These count
     /// only where none of the likely ones fits a photo: an hour's error could
     /// otherwise win by pulling in photos taken in the pub afterwards.
-    pub fn unchanged(home: &TimeZone, year: i16) -> Vec<Clock> {
-        [1, 7]
+    pub fn unchanged(home: &TimeZone, years: impl IntoIterator<Item = i16>) -> Vec<Clock> {
+        let days = years
             .into_iter()
-            .filter_map(|month| home.to_timestamp(date(year, month, 1).into()).ok())
-            .map(|stamp| Clock::Unchanged(home.to_offset(stamp)))
-            .chain([Clock::Walk(-1), Clock::Walk(1)])
-            .collect()
+            .flat_map(|year| [1, 7].map(|m| date(year, m, 1)));
+        let offsets: BTreeSet<_> = days
+            .filter_map(|day| home.to_timestamp(day.into()).ok())
+            .map(|stamp| home.to_offset(stamp))
+            .collect();
+        let offsets = offsets.into_iter().map(Clock::Unchanged);
+        offsets.chain([Clock::Walk(-1), Clock::Walk(1)]).collect()
     }
 
     /// `auto` is None: the setting is worked out.
