@@ -17,7 +17,9 @@ photowalker-core.workspace = true
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 getrandom = "0.4.4"
-jiff = { workspace = true, features = ["serde"] }
+# With its own time zones, for a system that has none, where a walk's local time
+# would otherwise be taken for UTC and nothing said.
+jiff = { workspace = true, features = ["serde", "tzdb-bundle-always"] }
 open = "5.4.5"
 rayon = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls", "json", "form", "query"] }
