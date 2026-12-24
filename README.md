@@ -60,6 +60,7 @@ A camera's card can be tagged before importing from it. Lightroom reads location
 |---|---|
 | `crates/photowalker-core` | Everything that decides, with no I/O: `track.rs` and `trackfile.rs` (where someone was), `clock.rs` and `matching.rs` (which walk a photo is on), `photo/` (reading and writing a photo's metadata) |
 | `crates/photowalker` | The command. `walks.rs` gets walks from Strava (`strava.rs`, `connect.rs`, `credentials.rs`) or files; `tag.rs` and `files.rs` are the terminal's side, `lightroom.rs` the plug-in's |
+| `crates/photowalker-auth` | The service that signs users in to Strava, holding the shared app's secret, and the Pulumi package that deploys it. Its [README](crates/photowalker-auth/README.md) has the rest |
 | `lightroom/photowalker.lrplugin` | The plug-in: menus, dialogs and writing to the catalogue |
 | `crates/photowalker/tests` | The command and the plug-in's Lua against a stand-in for Strava |
 

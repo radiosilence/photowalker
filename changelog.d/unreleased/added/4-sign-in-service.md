@@ -1,0 +1,1 @@
+- **A service that signs people in to Strava.** It holds the secret of a shared Strava app, which Strava wants for every sign-in and a downloaded program cannot keep.
