@@ -18,7 +18,7 @@ use rayon::prelude::*;
 
 use crate::{
     args::Walks,
-    report::{self, DOUBT, LINK, QUIET, STRONG, WRONG, plain},
+    report::{self, DOUBT, KEPT, PLACED, QUIET, STRAVA, STRONG, WALK, WRONG, plain},
 };
 
 #[derive(Args)]
@@ -175,29 +175,38 @@ impl Tag {
         } else {
             "placed"
         };
-        for (count, what) in [
-            (inside, format!("{placed}, in the file itself")),
-            (beside, format!("{placed}, in an .xmp file beside the raw")),
-            (doubted, "left alone, since the clock is in doubt".into()),
+        for (style, count, what) in [
+            (PLACED, inside, format!("{placed}, in the file itself")),
             (
+                PLACED,
+                beside,
+                format!("{placed}, in an .xmp file beside the raw"),
+            ),
+            (
+                DOUBT,
+                doubted,
+                "left alone, since the clock is in doubt".into(),
+            ),
+            (
+                KEPT,
                 located,
                 "already had a location and left alone; --replace changes that".into(),
             ),
-            (away, "taken where no walk was being recorded".into()),
-            (unread, "on a walk that could not be read".into()),
-            (undated, "without a capture time".into()),
-            (skipped, "by another camera".into()),
-            (failed, "failed".into()),
+            (QUIET, away, "taken where no walk was being recorded".into()),
+            (DOUBT, unread, "on a walk that could not be read".into()),
+            (QUIET, undated, "without a capture time".into()),
+            (QUIET, skipped, "by another camera".into()),
+            (WRONG, failed, "failed".into()),
         ] {
             if count > 0 {
-                println!("{count:>5}  {what}");
+                println!("{style}{count:>5}{style:#}  {what}");
             }
         }
         if self.dry_run {
             notes.push("This was a dry run, so nothing was written.".into());
         }
         if !notes.is_empty() {
-            println!("\n{}", notes.join("\n"));
+            println!("\n{QUIET}{}{QUIET:#}", notes.join("\n"));
         }
         if paths.is_empty() {
             println!("No photos there.");
@@ -243,15 +252,19 @@ fn list(matched: &Matched, files: &[&PathBuf], fates: &[Fate]) {
             continue;
         }
         on.sort_by_key(|(placed, _)| placed.at);
-        println!("{STRONG}{}{STRONG:#}, {}", plain(&walk.name), walk.when());
+        println!("{WALK}{}{WALK:#}, {}", plain(&walk.name), walk.when());
         if let Some(activity) = activities.get(index) {
-            println!("View on Strava: {LINK}{ACTIVITY}{}{LINK:#}", activity.id);
+            println!(
+                "View on Strava: {STRAVA}{ACTIVITY}{}{STRAVA:#}",
+                activity.id
+            );
         }
         let names: Vec<_> = on.iter().map(|(placed, _)| name(placed.photo)).collect();
         let width = names.iter().map(|name| name.chars().count()).max();
         for ((placed, fate), name) in on.iter().zip(&names) {
             let photo = report::photo(name, files[placed.photo], width.unwrap_or_default());
             let time = walk.local(placed.at, "%H:%M:%S");
+            let time = format!("{QUIET}{time}{QUIET:#}");
             let place = report::place(placed.place);
             let fate = match fate {
                 Fate::Placed => String::new(),
@@ -262,7 +275,7 @@ fn list(matched: &Matched, files: &[&PathBuf], fates: &[Fate]) {
         }
         if let Some(settled) = outcome.settled.get(&index) {
             let settled = settled.len();
-            println!("  {QUIET}and {settled} that already had a location{QUIET:#}");
+            println!("  {KEPT}and {settled} that already had a location{KEPT:#}");
         }
         println!();
     }
