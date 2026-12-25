@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1
+
+### Changed
+
+- **`photowalker tag` says what it did.** It lists each photo it placed under its walk, with the time, a link to the place on a map and a link to the walk on Strava, then accounts for every other photo. It used to give only a count of those that "can be placed", even after writing them, and left photos that already had a location out of the walk they were taken on. A terminal also shows what is being read or written.
+
+### Fixed
+
+- **`photowalker match` no longer waits in silence at a terminal.** It is how the Lightroom plug-in asks for places, so it is out of `--help` and shell completions, and run by hand it names `photowalker tag`.
+
 ## 0.1.0
 
 ### Added
