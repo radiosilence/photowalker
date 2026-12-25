@@ -12,6 +12,12 @@ With Strava there is no cable: the watch syncs as it always does; you open the p
 | Linux, any distribution with glibc 2.35 | `photowalker-gui-x86_64.AppImage` or `photowalker-gui-aarch64.AppImage` |
 | Ubuntu 22.04, Debian 12 and later | `photowalker-gui_*_amd64.deb` or `photowalker-gui_*_arm64.deb` |
 
+On a Mac, Homebrew installs it too:
+
+```sh
+brew install --cask radiosilence/tap/photowalker
+```
+
 The first time, it asks you to connect Strava, whether to show maps, and which time zone home is in. Each can be skipped, and changed later in Settings.
 
 Then choose a folder or photos, drop them on the window, or pick a card or disk from the list. It shows every photo it can work with, under the walk it was taken on, all of them ticked; those with a place show it on a small map, which opens the place in OpenStreetMap, Google Maps or Apple Maps. **Tag** writes the places of the photos that are ticked, into the files as [the command does](#at-a-terminal). Photos that already have a location are left alone unless you say to replace it.

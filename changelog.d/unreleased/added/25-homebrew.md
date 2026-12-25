@@ -1,0 +1,1 @@
+- **Homebrew installs the Mac app.** `brew install --cask radiosilence/tap/photowalker` takes the latest release, and the app then updates itself.

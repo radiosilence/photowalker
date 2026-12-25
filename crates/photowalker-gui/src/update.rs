@@ -4,7 +4,7 @@
 use koan_kit::{
     app::*,
     theme::Look,
-    update::{self, Channel, Entered, Product, Updater},
+    update::{self, Cask, Channel, Entered, Product, Updater},
 };
 use photowalker::credentials;
 
@@ -39,7 +39,10 @@ pub fn init(entered: Entered, cx: &mut App) {
             version: VERSION,
             dmg: "Photowalker.dmg",
             appimage: "photowalker-gui",
-            cask: None,
+            cask: Some(Cask {
+                token: "photowalker",
+                upgrade: "brew upgrade --cask radiosilence/tap/photowalker",
+            }),
         },
         build: BUILD,
         entered,
