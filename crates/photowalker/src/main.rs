@@ -125,7 +125,13 @@ fn run(command: Command) -> Result<()> {
         Command::Tag(tag) => tag.run()?,
         Command::Match(asked) => lightroom::run(&asked)?,
         Command::Completions { shell } => {
-            clap_complete::generate(shell, &mut Cli::command(), "photowalker", &mut io::stdout());
+            // clap would complete a hidden command like any other.
+            let all = Cli::command();
+            let shown = all.get_subcommands().filter(|one| !one.is_hide_set());
+            let mut shown = clap::Command::new("photowalker")
+                .version(env!("CARGO_PKG_VERSION"))
+                .subcommands(shown.cloned());
+            clap_complete::generate(shell, &mut shown, "photowalker", &mut io::stdout());
         }
     }
     Ok(())
