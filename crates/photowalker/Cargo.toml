@@ -12,26 +12,43 @@ exclude = ["tests"]
 [lints]
 workspace = true
 
+[[bin]]
+name = "photowalker"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+# What only the command needs. The app takes the library without it.
+cli = [
+  "dep:anstream",
+  "dep:anstyle",
+  "dep:clap",
+  "dep:clap_complete",
+  "dep:indicatif",
+  "dep:open",
+  "dep:rayon",
+]
+
 [dependencies]
 photowalker-core.workspace = true
 anyhow = "1.0.105"
-clap = { version = "4.6.10", features = ["derive"] }
-clap_complete = "4.6.12"
+clap = { version = "4.6.10", features = ["derive"], optional = true }
+clap_complete = { version = "4.6.12", optional = true }
 getrandom = "0.4.4"
 # With its own time zones, for a system that has none, where a walk's local time
 # would otherwise be taken for UTC and nothing said.
 jiff = { workspace = true, features = ["serde", "tzdb-bundle-always"] }
-open = "5.4.5"
-rayon = "1"
+open = { version = "5.4.5", optional = true }
+rayon = { version = "1", optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls", "json", "form", "query"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 url = "2.5.9"
 xattr = "1.7.0"
-anstream = "1.0.1"
-anstyle = "1.0.15"
-indicatif = { version = "0.18.6", features = ["rayon"] }
+anstream = { version = "1.0.1", optional = true }
+anstyle = { version = "1.0.15", optional = true }
+indicatif = { version = "0.18.6", features = ["rayon"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 exacl = "0.13.0"

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Package the app for this machine, in target/gui: a DMG on macOS, an AppImage and a .deb on Linux"
+set -euo pipefail
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+export PHOTOWALKER_BUILD=${PHOTOWALKER_BUILD:-$(git rev-parse --short HEAD)}
+# A build from main says which it is: PHOTOWALKER_VERSION=0.2.1-main.412.
+if [ -z "${PHOTOWALKER_VERSION:-}" ]; then unset PHOTOWALKER_VERSION; fi
+rm -rf target/gui
+mkdir -p target/gui
+case "$(uname -s)" in
+  Darwin) mise-tasks/gui/bundle-macos "${PHOTOWALKER_VERSION:-$version}" ;;
+  Linux) mise-tasks/gui/bundle-linux "${PHOTOWALKER_VERSION:-$version}" ;;
+  *) echo "gui:bundle: macOS and Linux only" >&2; exit 1 ;;
+esac

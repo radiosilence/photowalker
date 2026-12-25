@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+#MISE description="Package the app as a signed .app in a DMG"
+#MISE hide=true
+#USAGE arg "<version>"
+#
+# Signed with PHOTOWALKER_SIGN_IDENTITY, a Developer ID, or ad hoc without one,
+# which runs on this Mac alone.
+set -euo pipefail
+version=${1:?the version}
+# macOS takes numbers alone: 0.2.1-main.412 is version 0.2.1, build 0.2.1.412.
+short=${version%%-*}
+build=$short
+if [[ $version == *-main.* ]]; then build="$short.${version##*.}"; fi
+# The oldest macOS that koan-kit is built for.
+export MACOSX_DEPLOYMENT_TARGET=26.0
+cargo build --release --locked -p photowalker-gui
+
+out=target/gui
+app="$out/dmg/photowalker.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp target/release/photowalker-gui "$app/Contents/MacOS/"
+cp crates/photowalker-gui/packaging/AppIcon.icns crates/photowalker-gui/LICENSE "$app/Contents/Resources/"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>photowalker-gui</string>
+    <key>CFBundleIdentifier</key><string>cc.blit.photowalker</string>
+    <key>CFBundleName</key><string>photowalker</string>
+    <key>CFBundleDisplayName</key><string>photowalker</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>${short}</string>
+    <key>CFBundleVersion</key><string>${build}</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
+    <key>LSMinimumSystemVersion</key><string>${MACOSX_DEPLOYMENT_TARGET}</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+    <key>NSRemovableVolumesUsageDescription</key><string>photowalker reads the photos on your cards and disks, and writes where they were taken when you tag them.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Photos</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array><string>public.folder</string><string>public.jpeg</string><string>public.camera-raw-image</string></array>
+        </dict>
+    </array>
+</dict>
+</plist>
+PLIST
+plutil -lint -s "$app/Contents/Info.plist"
+
+dmg="$out/Photowalker.dmg"
+identity=${PHOTOWALKER_SIGN_IDENTITY:--}
+sign() { codesign --force --sign "$identity" "$@"; }
+if [ "$identity" = - ]; then sign "$app"; else sign --options runtime --timestamp "$app"; fi
+codesign --verify --strict "$app"
+ln -s /Applications "$out/dmg/Applications"
+hdiutil create -quiet -volname photowalker -srcfolder "$out/dmg" -format UDZO "$dmg"
+if [ "$identity" != - ]; then sign --timestamp "$dmg"; fi
+echo "$dmg"

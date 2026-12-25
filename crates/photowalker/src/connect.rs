@@ -4,8 +4,12 @@
 
 use std::{
     io::{Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
-    sync::mpsc,
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -14,6 +18,7 @@ use anyhow::{Context, Result, bail};
 use url::Url;
 
 use crate::{
+    cache::Cache,
     credentials::{App, Credentials},
     strava::Strava,
 };
@@ -25,61 +30,145 @@ const PATIENCE: Duration = Duration::from_secs(5 * 60);
 /// More than any browser's request line and headers.
 const REQUEST_BYTES: usize = 32 * 1024;
 
-pub fn connect(strava: &Strava, app: Option<App>, browse: bool) -> Result<Credentials> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let redirect = format!("http://127.0.0.1:{}/", listener.local_addr()?.port());
-    let state = random()?;
-    let page = strava.sign_in_page(app.as_ref(), &redirect, &state)?;
-    eprintln!("Sign in to Strava at {page}");
-    if browse {
-        open::that_detached(page.as_str()).context("opening the browser")?;
-    }
-
-    let (mut browser, answer) = wait(listener, state)?;
-    let result = match answer {
-        Ok(code) => strava.exchange(app, &code).and_then(|credentials| {
-            credentials.save()?;
-            Ok(credentials)
-        }),
-        Err(refusal) => Err(anyhow::anyhow!("Strava did not allow it: {refusal}")),
-    };
-    // Said only now, so the page never claims a connection that then failed.
-    // The browser may be gone, which changes nothing.
-    let _ = match &result {
-        Ok(_) => reply(
-            &mut browser,
-            "200 OK",
-            "Connected. You can close this page.",
-        ),
-        Err(_) => reply(
-            &mut browser,
-            "400 Bad Request",
-            "That did not work. photowalker says why, where you started it.",
-        ),
-    };
-    result
-}
-
 type Answer = (TcpStream, Result<String, String>);
 
-/// The first request that carries this sign-in's `state`. Each connection has
-/// a thread, because browsers open spare ones and send nothing on them.
-fn wait(listener: TcpListener, state: String) -> Result<Answer> {
-    let (send, receive) = mpsc::channel();
+/// A sign-in under way. The server stops with it.
+pub struct SignIn {
+    app: Option<App>,
+    page: Url,
+    address: SocketAddr,
+    done: Arc<AtomicBool>,
+    answers: Receiver<Option<Answer>>,
+    stop: Stop,
+}
+
+/// Ends a sign-in nobody is waiting for any more, from another thread.
+#[derive(Clone)]
+pub struct Stop(Sender<Option<Answer>>);
+
+impl Stop {
+    pub fn stop(&self) {
+        // One that is over already has nobody to hear it.
+        let _ = self.0.send(None);
+    }
+}
+
+impl SignIn {
+    pub fn start(strava: &Strava, app: Option<App>) -> Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let address = listener.local_addr()?;
+        let redirect = format!("http://127.0.0.1:{}/", address.port());
+        let state = random()?;
+        let page = strava.sign_in_page(app.as_ref(), &redirect, &state)?;
+        let done = Arc::new(AtomicBool::new(false));
+        let (send, answers) = mpsc::channel();
+        listen(listener, state, send.clone(), done.clone());
+        Ok(Self {
+            app,
+            page,
+            address,
+            done,
+            answers,
+            stop: Stop(send),
+        })
+    }
+
+    /// Where the user lets photowalker in.
+    pub fn page(&self) -> &Url {
+        &self.page
+    }
+
+    pub fn stopper(&self) -> Stop {
+        self.stop.clone()
+    }
+
+    /// Waits for the user, and saves the sign-in. None when it was stopped.
+    pub fn finish(mut self, strava: &Strava) -> Result<Option<Credentials>> {
+        let (mut browser, answer) = match self.answers.recv_timeout(PATIENCE) {
+            Ok(Some(answer)) => answer,
+            Ok(None) => return Ok(None),
+            Err(_) => bail!("nobody signed in to Strava within five minutes"),
+        };
+        let app = self.app.take();
+        let result = match answer {
+            Ok(code) => strava.exchange(app, &code).and_then(|credentials| {
+                credentials.save()?;
+                Ok(credentials)
+            }),
+            Err(refusal) => Err(anyhow::anyhow!("Strava did not allow it: {refusal}")),
+        };
+        // Said only now, so the page never claims a connection that then
+        // failed. The browser may be gone, which changes nothing.
+        let _ = match &result {
+            Ok(_) => reply(
+                &mut browser,
+                "200 OK",
+                "Connected. You can close this page.",
+            ),
+            Err(_) => reply(
+                &mut browser,
+                "400 Bad Request",
+                "That did not work. photowalker says why, where you started it.",
+            ),
+        };
+        result.map(Some)
+    }
+}
+
+impl Drop for SignIn {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Relaxed);
+        // It looks only when somebody calls.
+        let _ = TcpStream::connect_timeout(&self.address, Duration::from_secs(1));
+    }
+}
+
+/// Gives up access to Strava and forgets the sign-in, and the walks kept.
+/// Forgotten here whatever Strava says, since that was the point.
+pub fn disconnect() -> Result<()> {
+    const ELSEWHERE: &str = "forgotten here, but remove it at strava.com/settings/apps too";
+    // Whether or not they could be deleted, the sign-in goes too.
+    let walks = Cache::forget().context("deleting the walks kept from Strava");
+    let mut credentials = match Credentials::load() {
+        Ok(Some(credentials)) => credentials,
+        Ok(None) => return walks,
+        // Damaged, it can still hold the app's secret.
+        Err(error) => {
+            Credentials::forget()?;
+            return Err(error).context(ELSEWHERE);
+        }
+    };
+    let strava = Strava::new()?;
+    let revoked = strava
+        .renew(&mut credentials)
+        .and_then(|()| strava.revoke(&credentials));
+    Credentials::forget()?;
+    revoked.context(ELSEWHERE)?;
+    walks
+}
+
+/// Passes on the first request that carries this sign-in's `state`. Each
+/// connection has a thread, because browsers open spare ones and send nothing
+/// on them.
+fn listen(
+    listener: TcpListener,
+    state: String,
+    send: Sender<Option<Answer>>,
+    done: Arc<AtomicBool>,
+) {
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            if done.load(Ordering::Relaxed) {
+                break;
+            }
             let (send, state) = (send.clone(), state.clone());
             thread::spawn(move || {
                 if let Some(answer) = hear(stream, &state) {
-                    let _ = send.send(answer);
+                    let _ = send.send(Some(answer));
                 }
             });
         }
     });
-    match receive.recv_timeout(PATIENCE) {
-        Ok(answer) => Ok(answer),
-        Err(_) => bail!("nobody signed in to Strava within five minutes"),
-    }
 }
 
 fn hear(mut stream: TcpStream, state: &str) -> Option<Answer> {

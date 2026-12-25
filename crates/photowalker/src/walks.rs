@@ -1,61 +1,69 @@
 //! Where walks come from: track files when any are named, and Strava when not.
-//! Both front ends, the terminal and the plug-in, place photos through here.
+//! Every front end places photos through here.
 
-use std::{fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail};
-use clap::Args;
 use jiff::{SignedDuration, Span, SpanRelativeTo, tz::TimeZone};
 use photowalker_core::{
-    clock::{Clock, UnknownClock},
-    matching::{self, Options, Outcome, Photo, Walk},
+    matching::{self, Options, Outcome, Photo, Setting, Walk},
     trackfile,
 };
 
 use crate::{
     cache::Cache,
     credentials::Credentials,
-    report,
-    strava::{Strava, Streams},
+    strava::{Activity, Strava, Streams},
 };
 
 /// How many walks may fail to download before the rest are not asked for.
 const PATIENCE: usize = 3;
 
-/// What both commands that place photos can be told.
-#[derive(Args)]
-pub struct Matching {
-    /// A GPX, TCX or FIT file to use instead of Strava; can be repeated
-    #[arg(long = "track", value_name = "FILE")]
-    tracks: Vec<PathBuf>,
-    /// What the camera's clock was set to: auto, camera (the time zone each
-    /// photo records), walk (the walk's local time), home (home's time zone),
-    /// a time zone such as Africa/Cairo or an offset such as +02:00
-    #[arg(long, default_value = "auto", allow_hyphen_values = true, value_parser = clock)]
-    clock: Setting,
-    /// How fast the camera's clock ran, such as 1h or 2m30s, or in seconds;
-    /// negative for slow
-    #[arg(long, default_value = "0", allow_hyphen_values = true, value_parser = duration)]
-    fast: SignedDuration,
-    /// Home's time zone, such as Europe/London [default: this computer's when
-    /// Strava was first connected, or else now]
-    #[arg(long, value_name = "ZONE", value_parser = zone)]
-    home: Option<TimeZone>,
-    /// How many seconds from a recorded point a photo may be
-    #[arg(long, default_value_t = 300)]
-    slack: u32,
-}
+/// How long a list of walks is gone by. One recorded since is not on it.
+const FRESH: Duration = Duration::from_secs(60 * 60);
 
-/// None is auto. Named, because clap would read an `Option` as a flag that
-/// may be left out.
+/// How many seconds from a recorded point a photo may be, unless told.
+pub const SLACK: u32 = 300;
+
+/// What to go by in placing photos.
 #[derive(Clone)]
-struct Setting(Option<Clock>);
-
-fn clock(text: &str) -> Result<Setting, UnknownClock> {
-    Clock::parse(text).map(Setting)
+pub struct Matching {
+    /// Files to use instead of Strava.
+    pub tracks: Vec<PathBuf>,
+    /// The clock of every camera that has none of its own in `cameras`.
+    pub setting: Setting,
+    pub cameras: BTreeMap<Option<String>, Setting>,
+    /// None is `home`.
+    pub home: Option<TimeZone>,
+    pub slack: u32,
 }
 
-fn duration(text: &str) -> Result<SignedDuration, jiff::Error> {
+impl Default for Matching {
+    fn default() -> Self {
+        Self {
+            tracks: Vec::new(),
+            setting: Setting::default(),
+            cameras: BTreeMap::new(),
+            home: None,
+            slack: SLACK,
+        }
+    }
+}
+
+/// Home's time zone: this computer's when Strava was first connected, or else
+/// now. A sign-in that cannot be read is no reason to fail when files are used.
+pub fn home() -> TimeZone {
+    let saved = || TimeZone::get(&Credentials::load().ok()??.home?).ok();
+    saved().unwrap_or_else(TimeZone::system)
+}
+
+/// How fast a clock ran, in seconds or as `1h 2m`; negative for slow.
+pub fn duration(text: &str) -> Result<SignedDuration, jiff::Error> {
     match text.parse() {
         Ok(seconds) => Ok(SignedDuration::from_secs(seconds)),
         // A clock that lost its date can be days out.
@@ -65,37 +73,59 @@ fn duration(text: &str) -> Result<SignedDuration, jiff::Error> {
     }
 }
 
-fn zone(name: &str) -> Result<TimeZone, jiff::Error> {
-    TimeZone::get(name)
+/// What is under way, for a front end to show.
+pub enum Doing<'a> {
+    Asking,
+    Reading(&'a Walk),
 }
 
-/// A sign-in that cannot be read is no reason to fail when files are used.
-fn saved_home() -> Option<TimeZone> {
-    TimeZone::get(&Credentials::load().ok()??.home?).ok()
+/// The walks Strava last listed, so that a front end which places the same
+/// photos again, by another clock, asks for no list twice.
+#[derive(Default)]
+pub struct Listed(Option<List>);
+
+struct List {
+    after: i64,
+    before: i64,
+    at: Instant,
+    walks: Vec<(Activity, Walk)>,
+}
+
+impl Listed {
+    /// Those that started between two instants.
+    fn between(&self, after: i64, before: i64) -> Option<(Vec<Activity>, Vec<Walk>)> {
+        let list = self.0.as_ref()?;
+        let fresh = list.at.elapsed() < FRESH;
+        (fresh && list.after <= after && before <= list.before).then(|| {
+            let started = |(_, walk): &&(_, Walk)| (after..=before).contains(&walk.start);
+            list.walks.iter().filter(started).cloned().unzip()
+        })
+    }
 }
 
 /// What came of looking for photos on walks.
 pub struct Matched {
     pub outcome: Outcome,
     pub walks: Vec<Walk>,
-    /// Each walk's id on Strava; empty when they came from files.
-    pub activities: Vec<u64>,
+    /// What else Strava says of each walk; empty when they came from files.
+    pub activities: Vec<Activity>,
 }
 
 impl Matching {
-    pub fn place(&self, photos: &[Photo]) -> Result<Matched> {
+    pub fn place(
+        &self,
+        photos: &[Photo],
+        listed: &mut Listed,
+        doing: &mut dyn FnMut(Doing),
+    ) -> Result<Matched> {
         let options = Options {
-            clock: self.clock.0.clone(),
-            fast_ms: i64::try_from(self.fast.as_millis())?,
+            setting: self.setting.clone(),
+            cameras: self.cameras.clone(),
             slack_ms: i64::from(self.slack) * 1000,
-            home: self
-                .home
-                .clone()
-                .or_else(saved_home)
-                .unwrap_or_else(TimeZone::system),
+            home: self.home.clone().unwrap_or_else(home),
         };
         if self.tracks.is_empty() {
-            on_strava(photos, &options)
+            on_strava(photos, &options, listed, doing)
         } else {
             self.in_files(photos, &options)
         }
@@ -131,17 +161,32 @@ impl Matching {
     }
 }
 
-fn on_strava(photos: &[Photo], options: &Options) -> Result<Matched> {
+fn on_strava(
+    photos: &[Photo],
+    options: &Options,
+    listed: &mut Listed,
+    doing: &mut dyn FnMut(Doing),
+) -> Result<Matched> {
     let mut credentials = Credentials::required()?;
     let strava = Strava::new()?;
-    let progress = report::working("Asking Strava for walks");
-    let (activities, walks): (Vec<_>, Vec<_>) = match options.window(photos) {
+    doing(Doing::Asking);
+    let (activities, walks) = match options.window(photos) {
         Some((after, before)) => {
             strava.renew(&mut credentials)?;
-            strava
-                .walks(&credentials, after, before)?
-                .into_iter()
-                .unzip()
+            match listed.between(after, before) {
+                Some(known) => known,
+                None => {
+                    let walks = strava.walks(&credentials, after, before)?;
+                    let found = walks.iter().cloned().unzip();
+                    *listed = Listed(Some(List {
+                        after,
+                        before,
+                        at: Instant::now(),
+                        walks,
+                    }));
+                    found
+                }
+            }
         }
         None => Default::default(),
     };
@@ -149,12 +194,8 @@ fn on_strava(photos: &[Photo], options: &Options) -> Result<Matched> {
     let cache = Cache::open().ok();
     let mut failures = 0;
     let outcome = matching::place(photos, &walks, options, |walk| {
-        let (id, walk) = (activities[walk], &walks[walk]);
-        progress.set_message(format!(
-            "Reading {}, {}",
-            report::plain(&walk.name),
-            walk.when()
-        ));
+        let (id, walk) = (activities[walk].id, &walks[walk]);
+        doing(Doing::Reading(walk));
         // One cropped on Strava since is another walk.
         let name = format!("{id}-{}-{}.json", walk.start, walk.end);
         if let Some(streams) = cache.as_ref().and_then(|cache| cache.get::<Streams>(&name)) {
@@ -184,7 +225,47 @@ fn on_strava(photos: &[Photo], options: &Options) -> Result<Matched> {
 
 #[cfg(test)]
 mod tests {
+    use jiff::tz::Offset;
+
     use super::*;
+
+    #[test]
+    fn a_list_of_walks_answers_only_for_the_time_it_covers() {
+        let walk = |start| {
+            let activity = Activity {
+                id: start as u64,
+                metres: None,
+                sport: None,
+            };
+            let walk = Walk {
+                name: String::new(),
+                start,
+                end: start + 10,
+                offset: Offset::UTC,
+            };
+            (activity, walk)
+        };
+        let list = |at| {
+            Listed(Some(List {
+                after: 0,
+                before: 100,
+                at,
+                walks: vec![walk(20), walk(80)],
+            }))
+        };
+        let listed = list(Instant::now());
+        let ids = |after, before| {
+            let (activities, _) = listed.between(after, before)?;
+            Some(activities.iter().map(|a| a.id).collect::<Vec<_>>())
+        };
+        assert_eq!(ids(0, 100), Some(vec![20, 80]));
+        assert_eq!(ids(50, 90), Some(vec![80]));
+        assert_eq!(ids(50, 101), None);
+        assert!(Listed::default().between(0, 1).is_none());
+        if let Some(old) = Instant::now().checked_sub(FRESH) {
+            assert!(list(old).between(0, 100).is_none());
+        }
+    }
 
     #[test]
     fn how_fast_a_clock_ran_is_said_in_seconds_or_in_words() {

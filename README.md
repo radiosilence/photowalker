@@ -1,21 +1,39 @@
 # photowalker
 
-Geotags photos from a recorded walk, by matching when each was taken to where you were. It is a Lightroom Classic plug-in and a command, and takes walks from Strava or from GPX, TCX and FIT files.
+Geotags photos from a recorded walk, by matching when each was taken to where you were. It is an app for macOS and Linux, a Lightroom Classic plug-in and a command, and takes walks from Strava or from GPX, TCX and FIT files.
 
-With Strava there is no cable: the watch syncs as it always does; you select the photos, choose **Geotag from Strava**, check what it found and press **Geotag**.
+With Strava there is no cable: the watch syncs as it always does; you open the photos, check what it found and tag them.
 
-The plug-in needs **Lightroom Classic** on macOS. The cloud Lightroom (once called Lightroom CC) has no plug-ins; use [the command](#at-a-terminal) on the files before importing them.
+## The app
 
-## Setting up
+| | Download from [the latest release](https://github.com/radiosilence/photowalker/releases/latest) |
+|---|---|
+| macOS 26 or later, Apple silicon | `Photowalker.dmg` |
+| Linux, any distribution with glibc 2.35 | `photowalker-gui-x86_64.AppImage` or `photowalker-gui-aarch64.AppImage` |
+| Ubuntu 22.04, Debian 12 and later | `photowalker-gui_*_amd64.deb` or `photowalker-gui_*_arm64.deb` |
 
-1. **Install the plug-in.** `mise run plugin:install` builds it and puts it where Lightroom Classic finds it. Or download `photowalker.lrplugin.zip` from a release, unzip it somewhere it can stay, and add it in **File > Plug-in Manager**. Take the release marked **Latest**: a newer one gets the plug-in, and the mark, once a Mac has built it.
+The first time, it asks you to connect Strava, whether to show maps, and which time zone home is in. Each can be skipped, and changed later in Settings.
+
+Then choose a folder or photos, drop them on the window, or pick a card or disk from the list. It shows every photo it can work with, under the walk it was taken on, all of them ticked; those with a place show it on a small map, which opens the place in OpenStreetMap, Google Maps or Apple Maps. **Tag** writes the places of the photos that are ticked, into the files as [the command does](#at-a-terminal). Photos that already have a location are left alone unless you say to replace it.
+
+The options beside the photos, or behind the button at the top of a narrow window, have the rest: track files instead of Strava, how far from a recorded point a photo may be, and [each camera's clock](#the-cameras-clock), with what it showed beside the time it was on the walk. A camera whose clock could be read two ways is not tagged until you choose.
+
+It updates itself from the releases, which Settings can turn off; the `.deb` only says that there is a new version. Settings can also have it follow each change to `main`.
+
+## The plug-in
+
+It needs **Lightroom Classic** on macOS. The cloud Lightroom (once called Lightroom CC) has no plug-ins; use the app, or [the command](#at-a-terminal), on the files before importing them.
+
+### Setting up
+
+1. **Install the plug-in.** `mise run plugin:install` builds it and puts it where Lightroom Classic finds it. Or download `photowalker.lrplugin.zip` from a release, unzip it somewhere it can stay, and add it in **File > Plug-in Manager**. Take the release marked **Latest**: a newer one gets the plug-in and the Mac app, and the mark, once a Mac has built them.
 2. **Connect Strava**, unless you will only use track files. In **File > Plug-in Manager > Photowalker**, press **Connect** and sign in, or run `photowalker connect` at a terminal. Leave the box for private activities ticked: it also lets the plug-in see the parts of a walk that a privacy zone hides.
 
-Until Strava has reviewed photowalker's app, it lets ten people sign in. If Strava turns you away, or you would rather not go through [the service](https://github.com/radiosilence/photowalker/blob/main/crates/photowalker-auth/README.md) that holds the app's secret, use an app of your own: create one at [strava.com/settings/api](https://www.strava.com/settings/api), which needs a Strava subscription, with `127.0.0.1` as its **Authorization Callback Domain**, and run `photowalker connect --own-app` [at a terminal](#at-a-terminal), which asks for its ID and secret. The plug-in then uses that sign-in too, and has the same program inside it: `photowalker.lrplugin/photowalker`.
+Until Strava has reviewed photowalker's app, it lets ten people sign in. If Strava turns you away, or you would rather not go through [the service](https://github.com/radiosilence/photowalker/blob/main/crates/photowalker-auth/README.md) that holds the app's secret, use an app of your own: create one at [strava.com/settings/api](https://www.strava.com/settings/api), which needs a Strava subscription, with `127.0.0.1` as its **Authorization Callback Domain**. Then give its ID and secret to the app, under **Use a Strava app of your own**, or to `photowalker connect --own-app` [at a terminal](#at-a-terminal). The app, the plug-in and the command share one sign-in, and the plug-in has the command inside it: `photowalker.lrplugin/photowalker`.
 
 If your Garmin does not reach Strava yet, link the two in Garmin Connect's settings, under connected apps.
 
-## Using it
+### Using it
 
 Select the photos, then **Library > Plug-in Extras > Geotag from Strava**, or **File > Plug-in Extras** in any module. **Geotag from Track Files** beside it asks for the files instead. macOS can give either a keyboard shortcut in System Settings > Keyboard.
 
@@ -24,11 +42,11 @@ Select the photos, then **Library > Plug-in Extras > Geotag from Strava**, or **
 - **Undo** takes the whole lot back.
 - Locations go into Lightroom's catalogue, as an edit does. To put them in the files as well, use **Metadata > Save Metadata to File**.
 
-### The camera's clock
+## The camera's clock
 
-Newer cameras record a time zone with each photo; older ones only what their clock showed, and abroad that may be local time or still home's. photowalker tries all three, uses the one that puts most photos on a walk, and says which it chose. Each camera's clock is read from its own photos, those that already have a location included. Home is the computer's time zone when you first connected Strava, since a laptop abroad moves to local time by itself; `--home` sets it at a terminal. If none fits, it tries a clock that missed the change to or from summer time. A track file's local time comes from where it was recorded. A file that holds several days counts as several walks.
+Newer cameras record a time zone with each photo; older ones only what their clock showed, and abroad that may be local time or still home's. photowalker tries all three, uses the one that puts most photos on a walk, and says which it chose. Each camera's clock is read from its own photos, those that already have a location included. Home is the computer's time zone when you first connected Strava, since a laptop abroad moves to local time by itself; the app's settings, or `--home` at a terminal, say otherwise. If none fits, it tries a clock that missed the change to or from summer time. A track file's local time comes from where it was recorded. A file that holds several days counts as several walks.
 
-When another reading would put photos somewhere else it says so; check a photo whose place you remember. If the other fits as many photos as the one it chose, or more, if the choice goes against a time zone the camera recorded, or if the clock would have to be an hour out for any to fit, `photowalker tag` leaves that camera's photos alone and gives the options to choose from. `--camera X-T4` keeps an option to one camera's photos. A clock that was wrong some other way has to be put right by hand, under **Adjust** or at a terminal:
+When another reading would put photos somewhere else it says so; check a photo whose place you remember. If the other fits as many photos as the one it chose, or more, if the choice goes against a time zone the camera recorded, or if the clock would have to be an hour out for any to fit, the app and `photowalker tag` leave that camera's photos alone until you choose. `--camera X-T4` keeps an option to one camera's photos. A clock that was wrong some other way has to be put right by hand, in the app's options, under the plug-in's **Adjust** or at a terminal:
 
 | The camera | At a terminal |
 |---|---|
@@ -84,7 +102,7 @@ Folders are searched all the way down, except for those that belong to an app, s
 
 ### From the camera to Lightroom
 
-Put the card in the computer, or plug the camera in, and tag the photos where they are:
+Put the card in the computer, or plug the camera in, and tag the photos where they are, in the app or at a terminal:
 
 ```sh
 photowalker tag /Volumes/CARD/DCIM
@@ -99,13 +117,14 @@ Lightroom reads locations when it imports. For photos already in its catalogue u
 | Path | What |
 |---|---|
 | `crates/photowalker-core` | Everything that decides, with no I/O: `track.rs` and `trackfile.rs` (where someone was), `clock.rs` and `matching.rs` (which walk a photo is on), `photo/` (reading and writing a photo's metadata) |
-| `crates/photowalker` | The command. `walks.rs` gets walks from Strava (`strava.rs`, `cache.rs`, `connect.rs`, `credentials.rs`) or files; `tag.rs`, `report.rs` and `files.rs` are the terminal's side, `lightroom.rs` the plug-in's |
+| `crates/photowalker` | The command, and what it shares with the app as a library: `walks.rs` gets walks from Strava (`strava.rs`, `cache.rs`, `connect.rs`, `credentials.rs`) or files, `files.rs` finds, reads and writes photos. `tag.rs` and `report.rs` are the terminal's side, `lightroom.rs` the plug-in's |
+| `crates/photowalker-gui` | The app, in GPUI with [koan-kit](https://github.com/radiosilence/koan/tree/main/crates/koan-kit). `roll.rs` is the photos that are open and what is known of them, `photos.rs` and `options.rs` show it, and `packaging/` is what the bundles are made of |
 | `crates/photowalker-auth` | The service that signs users in to Strava, holding the shared app's secret, and the Pulumi package that deploys it. Its [README](https://github.com/radiosilence/photowalker/blob/main/crates/photowalker-auth/README.md) has the rest |
 | `lightroom/photowalker.lrplugin` | The plug-in: menus, dialogs and writing to the catalogue |
 | `crates/photowalker/tests` | The command and the plug-in's Lua against a stand-in for Strava |
 
 ## Privacy
 
-It talks to Strava and to photowalker's sign-in service, only when asked, and to neither when given track files. The service adds the Strava app's secret when you connect, when the sign-in is renewed and when you disconnect: it sees the sign-in as it passes and stores nothing, and never sees your walks. With `--own-app` it is not used. Walks read from Strava are kept in `~/.cache/photowalker` for a week, the longest Strava allows, so that a dry run and the real one read each once; the next run after that deletes them. Capture times and photos never leave the computer: Strava is asked for the activities between two dates. The map links `photowalker tag` prints go to OpenStreetMap, which learns of a place only if you follow one. The sign-in, and your own app's secret if you use one, are in `~/.config/photowalker/credentials.json`, readable by you alone, as the walks are; **Disconnect** revokes the sign-in and deletes it all.
+It talks to Strava and to photowalker's sign-in service, only when asked, and to neither when given track files. The service adds the Strava app's secret when you connect, when the sign-in is renewed and when you disconnect: it sees the sign-in as it passes and stores nothing, and never sees your walks. With `--own-app` it is not used. Walks read from Strava are kept in `~/.cache/photowalker` for a week, the longest Strava allows, so that a dry run and the real one read each once; the next run after that deletes them. Capture times and photos never leave the computer: Strava is asked for the activities between two dates. Map links go to OpenStreetMap, Google or Apple, which learn of a place only if you follow one. The app's small maps are drawn by OpenStreetMap, which can tell from the pieces asked for roughly where the photos were taken: they are off until you turn them on, and the pieces are kept in `~/.cache/photowalker-app` for a week. The app asks GitHub for new versions of itself unless you turn that off. The sign-in, and your own app's secret if you use one, are in `~/.config/photowalker/credentials.json`, readable by you alone, as the walks are; **Disconnect** revokes the sign-in and deletes it all.
 
-MIT. Not affiliated with Strava, Garmin or Adobe.
+MIT, but for the app, `crates/photowalker-gui`, which is AGPL-3.0-or-later, as koan-kit is. Not affiliated with Strava, Garmin or Adobe.

@@ -3,7 +3,7 @@
 
 use std::{fs, io, path::PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 /// A Strava app of the user's own. Without one the sign-in is through
@@ -32,7 +32,20 @@ pub struct Credentials {
     pub home: Option<String>,
 }
 
-fn directory() -> Result<PathBuf> {
+/// There is no sign-in. What to do about it is for each front end to say.
+#[derive(Debug)]
+pub struct NotConnected;
+
+impl std::fmt::Display for NotConnected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Strava is not connected")
+    }
+}
+
+impl std::error::Error for NotConnected {}
+
+/// Where photowalker keeps what it is told.
+pub fn directory() -> Result<PathBuf> {
     if let Some(directory) = std::env::var_os("PHOTOWALKER_DIR") {
         return Ok(directory.into());
     }
@@ -57,12 +70,7 @@ impl Credentials {
     }
 
     pub fn required() -> Result<Self> {
-        match Self::load()? {
-            Some(credentials) => Ok(credentials),
-            None => bail!(
-                "Strava is not connected. In Lightroom, open File > Plug-in Manager > Photowalker; at a terminal, run photowalker connect"
-            ),
-        }
+        Ok(Self::load()?.ok_or(NotConnected)?)
     }
 
     /// Replaces the file whole, so a crash leaves the old one or the new one.

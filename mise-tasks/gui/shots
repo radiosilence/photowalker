@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Draw every page of the app into target/shots, dark and light, wide and as on a phone"
+set -euo pipefail
+mkdir -p target/shots
+cargo build -p photowalker-gui --profile gui-dev --features runtime-shaders --example shot
+for page in welcome maps home start photos alone tagged settings; do
+  target/gui-dev/examples/shot "target/shots/$page.png" "$page"
+  target/gui-dev/examples/shot "target/shots/phone-$page.png" "$page" --phone
+done
+target/gui-dev/examples/shot target/shots/phone-options.png options --phone

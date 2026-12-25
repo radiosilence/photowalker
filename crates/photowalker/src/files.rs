@@ -102,6 +102,7 @@ pub fn read(photo: &Path) -> Result<Taken> {
     {
         let edited = sidecar::read(&xmp);
         taken.located |= edited.located;
+        taken.place = edited.place.or(taken.place);
         // A time corrected in Lightroom is only here, and the zone the camera
         // recorded no longer goes with it.
         let second = |time: DateTime| time.with().subsec_nanosecond(0).build().ok();

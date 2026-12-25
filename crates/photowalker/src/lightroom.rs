@@ -17,18 +17,18 @@ use photowalker_core::{
 };
 use rayon::prelude::*;
 
-use crate::walks::Matching;
+use crate::args::Walks;
 
 #[derive(Args)]
 pub struct Match {
     #[command(flatten)]
-    matching: Matching,
+    walks: Walks,
     /// Taken only to say what they should be given to.
     #[arg(hide = true)]
     paths: Vec<PathBuf>,
 }
 
-pub fn run(Match { matching, paths }: &Match) -> Result<()> {
+pub fn run(Match { walks, paths }: &Match) -> Result<()> {
     if !paths.is_empty() || io::stdin().is_terminal() {
         bail!(
             "photowalker match is how the Lightroom plug-in asks where photos were taken. To place photo files, give them or their folder to photowalker tag, as in: photowalker tag ."
@@ -45,7 +45,7 @@ pub fn run(Match { matching, paths }: &Match) -> Result<()> {
         .into_iter()
         .filter_map(|(id, photo)| Some((id, photo?)))
         .unzip();
-    let outcome = matching.place(&photos)?.outcome;
+    let outcome = walks.place(&photos)?.outcome;
 
     let mut out = io::stdout().lock();
     for Placed { photo, place, .. } in &outcome.placed {

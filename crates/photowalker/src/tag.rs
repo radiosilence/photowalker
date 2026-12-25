@@ -9,6 +9,7 @@ use anstream::println;
 use anyhow::{Result, bail};
 use clap::Args;
 use indicatif::{ParallelProgressIterator, ProgressBar};
+use photowalker::{files, strava::ACTIVITY, walks::Matched};
 use photowalker_core::{
     matching::{Doubt, Photo},
     photo::{Home, Taken},
@@ -16,10 +17,8 @@ use photowalker_core::{
 use rayon::prelude::*;
 
 use crate::{
-    files,
+    args::Walks,
     report::{self, DOUBT, LINK, QUIET, STRONG, WRONG, plain},
-    strava::ACTIVITY,
-    walks::{Matched, Matching},
 };
 
 #[derive(Args)]
@@ -28,7 +27,7 @@ pub struct Tag {
     #[arg(required = true)]
     paths: Vec<PathBuf>,
     #[command(flatten)]
-    matching: Matching,
+    walks: Walks,
     /// Only photos by this camera, as when its clock differs from the others'
     #[arg(long, value_name = "MODEL")]
     camera: Option<String>,
@@ -60,6 +59,7 @@ impl Tag {
                 offset,
                 camera,
                 located: settled,
+                place: _,
             } = match taken {
                 Ok(taken) => taken,
                 Err(error) => {
@@ -111,7 +111,7 @@ impl Tag {
         let mut notes = Vec::new();
         if wanted > 0 {
             let (files, photos): (Vec<_>, Vec<_>) = photos.into_iter().unzip();
-            let matched = self.matching.place(&photos)?;
+            let matched = self.walks.place(&photos)?;
             let outcome = &matched.outcome;
             let several = photos.iter().any(|photo| photo.camera != photos[0].camera);
             for doubt in &outcome.doubts {
@@ -157,7 +157,7 @@ impl Tag {
                     }
                 }
             }
-            unread = outcome.unread;
+            unread = outcome.unread.len();
             away = wanted - outcome.placed.len() - unread;
             if outcome.placed.is_empty() {
                 println!("{}\n", plain_lines(&outcome.found));
@@ -244,8 +244,8 @@ fn list(matched: &Matched, files: &[&PathBuf], fates: &[Fate]) {
         }
         on.sort_by_key(|(placed, _)| placed.at);
         println!("{STRONG}{}{STRONG:#}, {}", plain(&walk.name), walk.when());
-        if let Some(id) = activities.get(index) {
-            println!("View on Strava: {LINK}{ACTIVITY}{id}{LINK:#}");
+        if let Some(activity) = activities.get(index) {
+            println!("View on Strava: {LINK}{ACTIVITY}{}{LINK:#}", activity.id);
         }
         let names: Vec<_> = on.iter().map(|(placed, _)| name(placed.photo)).collect();
         let width = names.iter().map(|name| name.chars().count()).max();
@@ -261,6 +261,7 @@ fn list(matched: &Matched, files: &[&PathBuf], fates: &[Fate]) {
             println!("  {photo}  {time}  {place}{fate}");
         }
         if let Some(settled) = outcome.settled.get(&index) {
+            let settled = settled.len();
             println!("  {QUIET}and {settled} that already had a location{QUIET:#}");
         }
         println!();
@@ -292,7 +293,7 @@ fn about(doubt: &Doubt, several: bool) -> String {
     } else {
         String::new()
     };
-    let options = doubt.options.iter();
+    let options = doubt.ways.iter().map(|way| way.said(doubt.fast_ms));
     let options: String = options.map(|way| format!("\n  {only}{way}")).collect();
     format!(
         "{count} {} left alone, since the clock of {} is in doubt. It may have been {}, or something else that --clock and --fast can say. Look at the places with --dry-run first:{options}",
@@ -302,7 +303,7 @@ fn about(doubt: &Doubt, several: bool) -> String {
         } else {
             camera
         },
-        if doubt.options.len() == 1 {
+        if doubt.ways.len() == 1 {
             "this"
         } else {
             "one of these"

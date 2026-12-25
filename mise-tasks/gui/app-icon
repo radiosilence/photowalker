@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Regenerate the Mac app's AppIcon.icns from AppIcon.svg, on a Mac"
+set -euo pipefail
+dir=crates/photowalker-gui/packaging
+set=$(mktemp -d)/AppIcon.iconset
+mkdir "$set"
+swift "$dir/iconset.swift" "$dir/AppIcon.svg" "$set"
+iconutil -c icns "$set" -o "$dir/AppIcon.icns"

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Lint the app with warnings as errors, and test it"
+set -euo pipefail
+cargo clippy -p photowalker-gui --all-targets --locked -- -D warnings
+cargo test -p photowalker-gui --locked

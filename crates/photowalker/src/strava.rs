@@ -69,10 +69,21 @@ struct Athlete {
     firstname: Option<String>,
 }
 
+/// What Strava says of a walk besides when it was.
+#[derive(Clone, Debug)]
+pub struct Activity {
+    pub id: u64,
+    pub metres: Option<f64>,
+    /// In Strava's words, such as `Hike` or `TrailRun`.
+    pub sport: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct Summary {
     id: u64,
     name: String,
+    distance: Option<f64>,
+    sport_type: Option<String>,
     start_date: Timestamp,
     /// Local time written as though it were UTC.
     start_date_local: Timestamp,
@@ -196,14 +207,14 @@ impl Strava {
         Ok(())
     }
 
-    /// Every activity with a route that started between two instants, with its
-    /// id, oldest first. A ride is as good as a walk.
+    /// Every activity with a route that started between two instants, oldest
+    /// first. A ride is as good as a walk.
     pub fn walks(
         &self,
         credentials: &Credentials,
         after: i64,
         before: i64,
-    ) -> Result<Vec<(u64, Walk)>> {
+    ) -> Result<Vec<(Activity, Walk)>> {
         let mut walks = Vec::new();
         for page in 1.. {
             let request = self
@@ -226,7 +237,12 @@ impl Strava {
                     end: start + activity.elapsed_time * 1000,
                     offset: Offset::from_seconds(ahead.try_into()?)?,
                 };
-                walks.push((activity.id, walk));
+                let activity = Activity {
+                    id: activity.id,
+                    metres: activity.distance,
+                    sport: activity.sport_type,
+                };
+                walks.push((activity, walk));
             }
             // A page can come back short without being the last.
             if last {
@@ -271,7 +287,7 @@ impl Strava {
         ) {
             match app {
                 Some(_) => bail!(
-                    "Strava refused the sign-in; check the client ID and secret, and run photowalker connect --own-app again"
+                    "Strava refused the sign-in; check the client ID and secret, and connect again"
                 ),
                 None => bail!("Strava refused the sign-in; connect again"),
             }

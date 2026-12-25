@@ -27,6 +27,16 @@ pub struct Place {
 }
 
 impl Place {
+    /// None is no place on Earth. An altitude that is not a number is dropped.
+    pub fn new(latitude: f64, longitude: f64, altitude: Option<f64>) -> Option<Self> {
+        let there = (-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude);
+        there.then(|| Self {
+            latitude,
+            longitude,
+            altitude: altitude.filter(|metres| metres.is_finite()),
+        })
+    }
+
     fn metres_to(self, other: Place) -> f64 {
         let (a, b) = (self.latitude.to_radians(), other.latitude.to_radians());
         let half_lat = (b - a) / 2.0;
