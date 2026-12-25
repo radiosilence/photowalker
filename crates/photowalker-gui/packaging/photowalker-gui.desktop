@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=photowalker
+GenericName=Photo Geotagger
+Comment=Adds the place a photo was taken from a recorded walk
+Exec=photowalker-gui %F
+Icon=photowalker-gui
+Terminal=false
+Categories=Graphics;Photography;
+MimeType=inode/directory;image/jpeg;image/tiff;image/x-adobe-dng;
+StartupWMClass=cc.blit.photowalker

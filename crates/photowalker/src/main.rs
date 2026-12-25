@@ -1,15 +1,10 @@
 //! `photowalker`: geotags photos from walks, at a terminal and for the
 //! Lightroom plug-in, which runs it and holds no logic of its own.
 
-mod cache;
-mod connect;
-mod credentials;
-mod files;
+mod args;
 mod lightroom;
 mod report;
-mod strava;
 mod tag;
-mod walks;
 
 use std::{
     io::{self, BufRead, IsTerminal},
@@ -19,14 +14,13 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
-
-use crate::{
-    cache::Cache,
-    credentials::{App, Credentials},
-    lightroom::Match,
+use photowalker::{
+    connect::{self, SignIn},
+    credentials::{App, Credentials, NotConnected},
     strava::Strava,
-    tag::Tag,
 };
+
+use crate::{lightroom::Match, tag::Tag};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -76,7 +70,12 @@ fn main() -> ExitCode {
     match run(Cli::parse().command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error:#}");
+            let hint = if error.is::<NotConnected>() {
+                ". In Lightroom, open File > Plug-in Manager > Photowalker; at a terminal, run photowalker connect"
+            } else {
+                ""
+            };
+            eprintln!("{error:#}{hint}");
             ExitCode::FAILURE
         }
     }
@@ -89,37 +88,22 @@ fn run(command: Command) -> Result<()> {
             no_browser,
         } => {
             let app = own_app.then(ask_for_app).transpose()?;
-            let credentials = connect::connect(&Strava::new()?, app, !no_browser)?;
-            println!("{}", connected(&credentials));
+            let strava = Strava::new()?;
+            let sign_in = SignIn::start(&strava, app)?;
+            eprintln!("Sign in to Strava at {}", sign_in.page());
+            if !no_browser {
+                open::that_detached(sign_in.page().as_str()).context("opening the browser")?;
+            }
+            if let Some(credentials) = sign_in.finish(&strava)? {
+                println!("{}", connected(&credentials));
+            }
         }
         Command::Status => match Credentials::load()? {
             Some(credentials) => println!("{}", connected(&credentials)),
             None => println!("Not connected"),
         },
         Command::Disconnect => {
-            // Whether or not they could be deleted, the sign-in goes too.
-            let walks = Cache::forget().context("deleting the walks kept from Strava");
-            let mut credentials = match Credentials::load() {
-                Ok(Some(credentials)) => credentials,
-                Ok(None) => {
-                    println!("Not connected");
-                    return walks;
-                }
-                // Damaged, it can still hold the app's secret.
-                Err(error) => {
-                    Credentials::forget()?;
-                    return Err(error)
-                        .context("forgotten here, but remove it at strava.com/settings/apps too");
-                }
-            };
-            // Forgotten here whatever Strava says, since that was the point.
-            let strava = Strava::new()?;
-            let revoked = strava
-                .renew(&mut credentials)
-                .and_then(|()| strava.revoke(&credentials));
-            Credentials::forget()?;
-            revoked.context("forgotten here, but remove it at strava.com/settings/apps too")?;
-            walks?;
+            connect::disconnect()?;
             println!("Not connected");
         }
         Command::Tag(tag) => tag.run()?,

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Run the app from source; folders and photos named after it are opened"
+set -euo pipefail
+cargo run -p photowalker-gui --profile gui-dev --features runtime-shaders -- "$@"

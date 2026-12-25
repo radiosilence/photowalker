@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+#MISE description="Package the app as an AppImage and a .deb"
+#MISE hide=true
+#USAGE arg "<version>"
+#
+# Both need at least the glibc of the machine that built them. The AppImage
+# needs appimagetool (APPIMAGETOOL, or on PATH), and takes the runtime in
+# APPIMAGE_RUNTIME where one is given; the .deb needs dpkg-dev.
+set -euo pipefail
+# Debian sorts what follows a `~` before the release it leads to.
+version=${1:?the version}
+debian=${version/-/\~}
+cargo build --release --locked -p photowalker-gui
+
+name=photowalker-gui
+packaging=crates/$name/packaging
+out=target/gui
+root=$out/root
+install -D -m 755 target/release/$name "$root/usr/bin/$name"
+install -D -m 644 $packaging/$name.desktop "$root/usr/share/applications/$name.desktop"
+install -D -m 644 $packaging/AppIcon.svg "$root/usr/share/icons/hicolor/scalable/apps/$name.svg"
+install -D -m 644 crates/$name/LICENSE "$root/usr/share/doc/$name/copyright"
+
+# The libraries it links, as dpkg-shlibdeps reads them off it, which wants a
+# source package's control file; and those GPUI opens at run time, which it
+# cannot see.
+deb=$out/deb
+arch=$(dpkg --print-architecture)
+cp -a "$root" "$deb"
+mkdir -p "$deb/DEBIAN" "$out/shlibs/debian"
+printf 'Source: %s\n\nPackage: %s\nArchitecture: any\n' $name $name > "$out/shlibs/debian/control"
+binary=$PWD/$deb/usr/bin/$name
+linked=$(cd "$out/shlibs" && dpkg-shlibdeps -O "$binary" | sed -n 's/^shlibs:Depends=//p')
+cat > "$deb/DEBIAN/control" <<CONTROL
+Package: $name
+Version: $debian
+Architecture: $arch
+Maintainer: radiosilence heavy industries ltd <radiosilence@users.noreply.github.com>
+Homepage: https://github.com/radiosilence/photowalker
+Section: graphics
+Priority: optional
+Depends: $linked, libwayland-client0, libxkbcommon-x11-0, libxcb1, libvulkan1
+Description: geotags photos from recorded walks
+ Finds where each photo was taken from walks on Strava or in GPX, TCX and FIT
+ files, and writes it into the photo or a sidecar beside it.
+CONTROL
+dpkg-deb --build --root-owner-group "$deb" "$out/${name}_${debian}_$arch.deb"
+
+# The same tree as an AppDir, with the entry, icon and launcher at its root,
+# where appimagetool looks for them.
+dir=$out/$name.AppDir
+cp -a "$root" "$dir"
+cp $packaging/$name.desktop "$dir/"
+cp $packaging/AppIcon.svg "$dir/$name.svg"
+ln -s usr/bin/$name "$dir/AppRun"
+runtime=()
+if [ -n "${APPIMAGE_RUNTIME:-}" ]; then runtime=(--runtime-file "$APPIMAGE_RUNTIME"); fi
+machine=$(uname -m)
+ARCH=$machine "${APPIMAGETOOL:-appimagetool}" "${runtime[@]}" "$dir" "$out/$name-$machine.AppImage"

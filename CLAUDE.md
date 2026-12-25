@@ -1,6 +1,6 @@
 # photowalker
 
-Geotags photos from walks on Strava or in GPX, TCX and FIT files, as a Lightroom Classic plug-in (macOS) and a command. It ships as `photowalker.lrplugin.zip`, Lua around the Rust command, and the command alone, on each GitHub release. `crates/photowalker-auth`, the service that signs users in to Strava, ships apart from them as an image and a Pulumi package, which jaritanet deploys. The README's table says where things live. The [kōan standard](https://github.com/radiosilence/koan/blob/main/STANDARD.md) applies. The README says how it behaves; change it in the same PR as the behaviour.
+Geotags photos from walks on Strava or in GPX, TCX and FIT files, as an app (macOS and Linux), a Lightroom Classic plug-in (macOS) and a command. Each GitHub release has the app as `Photowalker.dmg`, AppImages and `.deb`s, the plug-in as `photowalker.lrplugin.zip`, Lua around the Rust command, and the command alone. `crates/photowalker-auth`, the service that signs users in to Strava, ships apart from them as an image and a Pulumi package, which jaritanet deploys. The README's table says where things live. The [kōan standard](https://github.com/radiosilence/koan/blob/main/STANDARD.md) applies. The README says how it behaves; change it in the same PR as the behaviour.
 
 ## Git
 
@@ -20,24 +20,36 @@ photowalker-auth has a version of its own, in its `Cargo.toml`, its `package.jso
 
 ## CI/CD
 
-`.github/workflows/ci-cd.yml`, ending in `Checks`. A pull request runs `mise run check` on Linux; main also audits, builds the plug-in on macOS, unsigned unless it is a release, and builds the command and the sign-in service for Linux. A release does not wait for the Mac: `Checks` leaves the plug-in out, and `plugin-asset` adds it afterwards and marks the release as the latest. If that build fails, re-run the release run's failed jobs, and only those. Code that only macOS compiles is first built on main, so after changing any, let main's plug-in job pass before releasing.
+`.github/workflows/ci-cd.yml`, ending in `Checks`. A pull request runs `mise run check` and `mise run gui:check` on Linux; main also audits, builds the plug-in on macOS, unsigned unless it is a release, the app for both, and the command and the sign-in service for Linux. The Mac app is always signed and notarised: a push to main that releases nothing replaces the `main-build` prerelease with it and the AppImages, which the app installs for those who follow main. A release does not wait for a Mac or for Apple: `Checks` leaves both out, `plugin-asset` and `app-asset` add what they make afterwards, and `latest` then marks the release. If one of them fails, re-run the release run's failed jobs, and only those. Code that only macOS compiles is first built on main, so after changing any, let main's plug-in and app jobs pass before releasing.
 
 ## Check
 
 ```sh
 mise run check            # actionlint, fmt, clippy, tests, the changelog, the Pulumi package
+mise run gui:check        # clippy and tests for the app, which needs GPUI's libraries on Linux
 mise run plugin:install   # build it and install it into Lightroom Classic, on a Mac
+mise run gui:run          # the app from source
+mise run gui:shots        # every page of the app into target/shots, dark and light, wide and as on a phone
+mise run gui:bundle       # the app packaged for this machine, in target/gui
 ```
+
+## The app
+
+`crates/photowalker-gui` follows the kōan standard and is built from koan-kit; a part the kit lacks goes into the kit. koan-kit and GPUI are pinned together in its `Cargo.toml`: take the `gpui` revision that koan pins at the revision of koan-kit. Look at `gui:shots` after changing a page. It draws them through the app itself on made-up photos, with stand-ins for Strava and OpenStreetMap, and touches nothing of yours.
 
 ## Invariants
 
-- **`photowalker-core` does no I/O.** Bytes and values in, values out. Both front ends, `tag` and the plug-in's `match`, place photos through `walks::Matching`, so neither can differ from the other.
+- **`photowalker-core` does no I/O.** Bytes and values in, values out. Every front end, `tag`, the plug-in's `match` and the app, places photos through `walks::Matching`, so none can differ from another.
+- **The app is asked about all the photos that are open,** ticked or not. A tick only says what is written; leaving a photo out of the matching would change how its camera's clock is read.
+- **The app speaks to Strava one request at a time,** under `roll::STRAVA`: two renewals of one sign-in at once lose it.
+- **Maps are off until they are asked for,** since a tile server learns where the photos were taken.
+- **The app's crate alone is AGPL,** as koan-kit is. Nothing the command or the plug-in uses may depend on it.
 - **A raw file is never written.** Its location goes in the sidecar, where only the location changes. In a JPEG, DNG or TIFF nothing in the metadata moves: the place is added after the rest, or in the filler some cameras leave there, and pointed to.
 - **A photo is whole at every moment.** Where the place fits without moving the picture, only it is written, and the header is pointed at it once the disk has it. Otherwise the file is replaced by a rename, with its creation date, permissions and Finder tags.
 - **Filler is only what repeats** every 256 bytes past everything the directories point to. Anything else is some camera's data.
 - **The Lua holds no logic.** Lightroom's Lua cannot be tested in Lightroom from here, so it passes capture times to the program and shows what comes back. `crates/photowalker/tests/end_to_end.rs` runs it against `tests/lightroom.lua`, a stand-in for the SDK written from Adobe's reference; nothing in CI proves it against Lightroom itself.
 - **A capture time is what the camera's clock showed.** Any zone Lightroom puts after it is dropped, since Adobe does not say what it means; the zone the camera recorded is read from the file. `clock.rs` works out which to believe.
-- **A photo is never placed by guesswork.** Across a long gap in a walk, or away from any walk, it gets no location; a clock that could be read two ways is said to be, however few photos the other fits, and `tag` writes nothing for that camera while the other fits as many or more, while the choice goes against a zone the camera recorded, or while only a clock an hour out fits any. A clock is read from all of its camera's photos, or a second run would have only the first's leftovers to go by and could make them fit, and from no other camera's: a phone moves to local time by itself.
+- **A photo is never placed by guesswork.** Across a long gap in a walk, or away from any walk, it gets no location; a clock that could be read two ways is said to be, however few photos the other fits, and `tag` and the app write nothing for that camera while the other fits as many or more, while the choice goes against a zone the camera recorded, or while only a clock an hour out fits any. A clock is read from all of its camera's photos, or a second run would have only the first's leftovers to go by and could make them fit, and from no other camera's: a phone moves to local time by itself.
 - **Strava's refresh token is saved the moment it changes.** Strava forgets the old one at once, so a lost one means signing in again.
 - **Nothing from Strava is kept for more than seven days,** its [API policy](https://www.strava.com/legal/api_policy)'s limit. `cache.rs` deletes what is older whenever it is opened.
 - **The secret never appears in an argument, an error or `Debug`,** and never the plug-in: `connect --own-app` reads it from a terminal, and the shared app's stays in photowalker-auth.

@@ -1,0 +1,4 @@
+# GitHub's own labels newer than the actionlint in mise.toml.
+self-hosted-runner:
+  labels:
+    - xcode-27

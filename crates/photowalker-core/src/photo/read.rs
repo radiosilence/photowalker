@@ -6,7 +6,10 @@
 //! in a tagged DNG is all of it, and sees neither the time zone nor the
 //! location in a CR3.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::{
+    io::{Read, Seek, SeekFrom},
+    ops::Range,
+};
 
 use jiff::{civil::DateTime, tz::Offset};
 use nom_exif::{Exif, ExifDateTime, ExifTag, MediaParser, MediaSource};
@@ -15,6 +18,7 @@ use super::{
     EXIF, Error, Taken,
     tiff::{ENTRY, Order},
 };
+use crate::track::Place;
 
 const EXIF_DIRECTORY: u16 = 0x8769;
 const GPS_DIRECTORY: u16 = 0x8825;
@@ -22,7 +26,12 @@ const MODEL: u16 = 0x0110;
 const TAKEN: u16 = 0x9003;
 const ZONE: u16 = 0x9010;
 const ZONE_TAKEN: u16 = 0x9011;
+const SOUTH: u16 = 1;
 const LATITUDE: u16 = 2;
+const WEST: u16 = 3;
+const LONGITUDE: u16 = 4;
+const BELOW: u16 = 5;
+const ALTITUDE: u16 = 6;
 
 /// Canon's box in a CR3 for the metadata.
 const CANON: [u8; 16] = *b"\x85\xc0\xb6\x87\x82\x0f\x11\xe0\x81\x11\xf4\xce\x46\x2b\x6a\x48";
@@ -57,16 +66,24 @@ pub fn take<const N: usize>(photo: &mut (impl Read + Seek), at: u64) -> Result<[
 }
 
 fn jpeg(photo: &mut (impl Read + Seek), start: u64) -> Result<Taken, Error> {
+    match exif(photo, start)? {
+        Some(base) => tiff(photo, base),
+        None => Ok(Taken::default()),
+    }
+}
+
+/// Where the TIFF in a JPEG's metadata is, if there is any.
+pub fn exif(photo: &mut (impl Read + Seek), start: u64) -> Result<Option<u64>, Error> {
     let mut at = start + 2;
     loop {
         let head: [u8; 4] = take(photo, at)?;
         match head {
             [0xff, 0xff, ..] => at += 1,
             // The picture: there was no metadata.
-            [0xff, 0xda, ..] => return Ok(Taken::default()),
+            [0xff, 0xda, ..] => return Ok(None),
             [0xff, kind, high, low] => {
                 if kind == 0xe1 && take::<6>(photo, at + 4)? == EXIF {
-                    return tiff(photo, at + 10);
+                    return Ok(Some(at + 10));
                 }
                 at += 2 + u64::from(u16::from_be_bytes([high, low]));
             }
@@ -93,45 +110,59 @@ fn tiff(photo: &mut (impl Read + Seek), base: u64) -> Result<Taken, Error> {
         offset,
         camera: block.text(photo, &first, MODEL),
         located: block.located(photo, &gps),
+        place: block.place(photo, &gps),
     })
 }
 
 /// A CR3 is boxes in boxes. Canon's holds a TIFF for each directory.
 fn cr3(photo: &mut (impl Read + Seek)) -> Result<Taken, Error> {
-    let end = photo.seek(SeekFrom::End(0))?;
-    let moov = find(photo, 0, end, *b"moov")?.ok_or(Error::Damaged)?;
-    let canon = find(photo, moov.0, moov.1, *b"uuid")?.ok_or(Error::Damaged)?;
-    if take(photo, canon.0)? != CANON {
-        return Err(Error::Damaged);
-    }
+    let canon = canon(photo)?;
+    let find = |photo: &mut _, kind| -> Result<_, Error> {
+        Ok(boxes(photo, canon.clone(), kind)?.into_iter().next())
+    };
     let mut taken = Taken::default();
-    if let Some((base, _)) = find(photo, canon.0 + 16, canon.1, *b"CMT1")? {
+    if let Some((base, _)) = find(photo, *b"CMT1")? {
         // Not knowing the camera is no reason to refuse its photo.
         taken.camera = Block::open(photo, base).ok().and_then(|block| {
             let (first, _) = block.first(photo).ok()?;
             block.text(photo, &first, MODEL)
         });
     }
-    if let Some((base, _)) = find(photo, canon.0 + 16, canon.1, *b"CMT2")? {
+    if let Some((base, _)) = find(photo, *b"CMT2")? {
         let block = Block::open(photo, base)?;
         let (exif, _) = block.first(photo)?;
         (taken.wall, taken.offset) = block.time(photo, &exif);
     }
-    if let Some((base, _)) = find(photo, canon.0 + 16, canon.1, *b"CMT4")? {
+    if let Some((base, _)) = find(photo, *b"CMT4")? {
         let block = Block::open(photo, base)?;
         let (gps, _) = block.first(photo)?;
         taken.located = block.located(photo, &gps);
+        taken.place = block.place(photo, &gps);
     }
     Ok(taken)
 }
 
-/// Where the contents of the first box of a kind start and end.
-fn find(
+/// What Canon's box in a CR3 holds.
+pub fn canon(photo: &mut (impl Read + Seek)) -> Result<Range<u64>, Error> {
+    let end = photo.seek(SeekFrom::End(0))?;
+    let first = |found: Vec<_>| found.into_iter().next().ok_or(Error::Damaged);
+    let (start, end) = first(boxes(photo, 0..end, *b"moov")?)?;
+    let (start, end) = first(boxes(photo, start..end, *b"uuid")?)?;
+    if take(photo, start)? != CANON {
+        return Err(Error::Damaged);
+    }
+    Ok(start + 16..end)
+}
+
+/// Where the contents of each box of a kind start and end. What follows a
+/// damaged box cannot be found.
+pub fn boxes(
     photo: &mut (impl Read + Seek),
-    mut at: u64,
-    end: u64,
+    within: Range<u64>,
     kind: [u8; 4],
-) -> Result<Option<(u64, u64)>, Error> {
+) -> Result<Vec<(u64, u64)>, Error> {
+    let Range { start: mut at, end } = within;
+    let mut found = Vec::new();
     while at + 8 <= end {
         let [a, b, c, d, name @ ..] = take::<8>(photo, at)?;
         let (header, length) = match u32::from_be_bytes([a, b, c, d]) {
@@ -140,14 +171,17 @@ fn find(
             length => (8, length.into()),
         };
         if length < header || length > end - at {
-            return Err(Error::Damaged);
+            if found.is_empty() {
+                return Err(Error::Damaged);
+            }
+            break;
         }
         if name == kind {
-            return Ok(Some((at + header, at + length)));
+            found.push((at + header, at + length));
         }
         at += length;
     }
-    Ok(None)
+    Ok(found)
 }
 
 fn heic(photo: impl Read + Seek) -> Result<Taken, Error> {
@@ -166,6 +200,8 @@ fn heic(photo: impl Read + Seek) -> Result<Taken, Error> {
         _ => None,
     };
     let wall = |time: ExifDateTime| time.into_naive().format("%FT%T").to_string().parse().ok();
+    let gps = exif.gps_info();
+    let latitude = gps.and_then(|gps| gps.latitude_decimal());
     Ok(Taken {
         wall: time.and_then(wall),
         offset,
@@ -178,10 +214,10 @@ fn heic(photo: impl Read + Seek) -> Result<Taken, Error> {
                     .to_owned(),
             )
         }),
-        located: exif
-            .gps_info()
-            .and_then(|gps| gps.latitude_decimal())
-            .is_some_and(f64::is_finite),
+        located: latitude.is_some_and(f64::is_finite),
+        place: gps.zip(latitude).and_then(|(gps, latitude)| {
+            Place::new(latitude, gps.longitude_decimal()?, gps.altitude_meters())
+        }),
     })
 }
 
@@ -203,7 +239,11 @@ impl Block {
 
     /// Where the first directory is.
     pub fn start(&self, photo: &mut (impl Read + Seek)) -> Result<u32, Error> {
-        Ok(self.number(&take::<4>(photo, self.base + 4)?, 0))
+        self.pointer(photo, 4)
+    }
+
+    pub fn pointer(&self, photo: &mut (impl Read + Seek), at: u32) -> Result<u32, Error> {
+        Ok(self.number(&take::<4>(photo, self.base + u64::from(at))?, 0))
     }
 
     pub fn first(&self, photo: &mut (impl Read + Seek)) -> Result<(Vec<Entry>, u32), Error> {
@@ -326,5 +366,48 @@ impl Block {
         }
         take::<8>(photo, self.base + u64::from(start))
             .is_ok_and(|degrees| self.number(&degrees, 4) != 0)
+    }
+
+    /// The place a GPS directory holds, if it is whole.
+    fn place(&self, photo: &mut (impl Read + Seek), gps: &[Entry]) -> Option<Place> {
+        if !self.located(photo, gps) {
+            return None;
+        }
+        let latitude = self.angle(photo, gps, LATITUDE, (SOUTH, b'S'))?;
+        let longitude = self.angle(photo, gps, LONGITUDE, (WEST, b'W'))?;
+        let below = self.entry(gps, BELOW).is_some_and(|entry| entry[8] == 1);
+        let altitude = self
+            .entry(gps, ALTITUDE)
+            .and_then(|entry| self.fraction(photo, self.number(entry, 8)))
+            .map(|metres| if below { -metres } else { metres });
+        Place::new(latitude, longitude, altitude)
+    }
+
+    /// Degrees, minutes and seconds, and the letter that makes them negative.
+    fn angle(
+        &self,
+        photo: &mut (impl Read + Seek),
+        gps: &[Entry],
+        tag: u16,
+        (side, negative): (u16, u8),
+    ) -> Option<f64> {
+        let entry = self.entry(gps, tag).filter(|e| self.number(*e, 4) == 3)?;
+        let start = self.number(entry, 8);
+        let mut total = 0.0;
+        for (i, size) in [(0, 1.0), (1, 60.0), (2, 3600.0)] {
+            total += self.fraction(photo, start.checked_add(i * 8)?)? / size;
+        }
+        let side = self.entry(gps, side)?;
+        Some(if side[8] == negative { -total } else { total })
+    }
+
+    /// Nothing over nothing is how some cameras write no seconds.
+    fn fraction(&self, photo: &mut (impl Read + Seek), at: u32) -> Option<f64> {
+        let bytes = take::<8>(photo, self.base + u64::from(at)).ok()?;
+        match (self.number(&bytes, 0), self.number(&bytes, 4)) {
+            (0, 0) => Some(0.0),
+            (_, 0) => None,
+            (over, under) => Some(f64::from(over) / f64::from(under)),
+        }
     }
 }

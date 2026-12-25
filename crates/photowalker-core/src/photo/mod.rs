@@ -5,6 +5,7 @@
 //! Lightroom keeps its own edits to it. A JPEG, a DNG or a TIFF has the place
 //! put in the file, which is where Lightroom looks for theirs.
 
+mod preview;
 mod read;
 pub mod sidecar;
 mod tiff;
@@ -16,6 +17,7 @@ use std::{
 
 use jiff::{civil::DateTime, tz::Offset};
 
+pub use preview::{Preview, preview};
 pub use read::read;
 
 use self::{read::take, tiff::Tiff};
@@ -76,6 +78,8 @@ pub struct Taken {
     pub camera: Option<String>,
     /// Whether it already has a place.
     pub located: bool,
+    /// The place, where it can be read.
+    pub place: Option<Place>,
 }
 
 /// What to do to a photo's file to put its place in it. A camera maker's
@@ -305,6 +309,10 @@ mod tests {
             let taken = read(Cursor::new(tagged.clone())).expect("read");
             assert_eq!(taken.wall, "2026-12-15T09:52:30".parse().ok());
             assert!(taken.located);
+            let place = taken.place.expect("place");
+            assert!((place.latitude - PLACE.latitude).abs() < 1e-7);
+            assert!((place.longitude - PLACE.longitude).abs() < 1e-7);
+            assert_eq!(place.altitude, PLACE.altitude);
 
             let again = with_place(
                 &tagged,
@@ -457,6 +465,7 @@ mod tests {
             assert_eq!(taken.wall, "2026-12-15T09:52:30".parse().ok());
             assert_eq!(taken.offset.map(Offset::seconds), Some(7200));
             assert_eq!(taken.located, located);
+            assert_eq!(taken.place.is_some(), located);
         }
     }
 

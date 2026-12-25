@@ -4,18 +4,20 @@ name: CI/CD
 # every job before it passed or was skipped.
 #
 # A pull request runs the checks on Linux and builds nothing. Main also audits
-# the lockfile and builds the command for Linux and the plug-in on macOS, kept
-# as the run's artifacts. A push to main that changes the version releases it
-# once `Checks` has passed; a manual run releases a version that is not out
-# yet, which is how a release that failed before it was out is retried. 0.0.0
-# is what main carries before the first release, and is never released.
+# the lockfile and builds the command and the app for Linux, and the plug-in and
+# the app on macOS, kept as the run's artifacts. A push to main that changes the
+# version releases it once `Checks` has passed; a manual run releases a version
+# that is not out yet, which is how a release that failed before it was out is
+# retried. 0.0.0 is what main carries before the first release, and is never
+# released. Any other push to main replaces the app's build from main, which
+# those who chose it in its settings are updated to.
 #
-# GitHub's Macs can be hours away, so nothing waits for one: the release goes
-# out with the Linux binaries, and the plug-in and the macOS command join it
-# when they are built. Until then it is not marked as the latest, so whoever
-# looks for the plug-in finds the release before. If that build fails, re-run
-# the run's failed jobs, not all of them and not a new run: both would find the
-# version released and do nothing.
+# GitHub's Macs can be hours away, and so can Apple's notary, so nothing waits
+# for either: the release goes out with what Linux builds, and the plug-in, the
+# macOS command and the Mac app join it when they are ready. Until then it is
+# not marked as the latest, so whoever looks for them finds the release before.
+# If one of those builds fails, re-run the run's failed jobs, not all of them
+# and not a new run: both would find the version released and do nothing.
 #
 # photowalker-auth, the service that signs users in to Strava, has a version of
 # its own. Main builds its image on every push; a version of it that is not out
@@ -47,8 +49,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Everything a contributor runs before pushing. The tests run the plug-in's
-  # Lua too, on a Lua the tests build, so no Lightroom and no macOS.
+  # All but the app, which `gui` checks. The tests run the plug-in's Lua too, on
+  # a Lua the tests build, so no Lightroom and no macOS.
   check:
     name: Check
     runs-on: ubuntu-24.04
@@ -64,6 +66,25 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: mise run check
+
+  # The app, apart from the rest: it needs the libraries GPUI links, and takes
+  # several times as long to compile.
+  gui:
+    name: App
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-deps
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: mise run gui:check
 
   # Known vulnerabilities in the lockfile. An advisory can land on any day, so
   # every push to main is audited and a pull request is not.
@@ -87,6 +108,7 @@ jobs:
     outputs:
       version: ${{ steps.decide.outputs.version }}
       release: ${{ steps.decide.outputs.release }}
+      main-version: ${{ steps.decide.outputs.main-version }}
       auth-version: ${{ steps.decide.outputs.auth-version }}
       auth-release: ${{ steps.decide.outputs.auth-release }}
     steps:
@@ -119,13 +141,19 @@ jobs:
           if [ "$main" = true ] && [ "$version" != 0.0.0 ] && [ "$bumped" = true ]; then
             released "v$version" || release=true
           fi
+          # What the app's build from main calls itself: after the release that
+          # is out, and before the next.
+          main_version=
+          if [ "$main" = true ] && [ "$release" = false ] && [ "$EVENT" = push ]; then
+            main_version="${version%.*}.$((${version##*.} + 1))-main.$GITHUB_RUN_NUMBER"
+          fi
           auth_version=$(version_of < crates/photowalker-auth/Cargo.toml)
           auth_release=false
           if [ "$main" = true ]; then
             released "photowalker-auth-v$auth_version" || auth_release=true
           fi
-          printf 'version=%s\nrelease=%s\nauth-version=%s\nauth-release=%s\n' \
-            "$version" "$release" "$auth_version" "$auth_release" | tee -a "$GITHUB_OUTPUT"
+          printf 'version=%s\nrelease=%s\nmain-version=%s\nauth-version=%s\nauth-release=%s\n' \
+            "$version" "$release" "$main_version" "$auth_version" "$auth_release" | tee -a "$GITHUB_OUTPUT"
 
   # What `cargo publish` would upload, built as crates.io will see it, so a file
   # left out of a crate fails here and not half way through a release.
@@ -244,6 +272,128 @@ jobs:
           path: photowalker-linux-${{ matrix.arch }}.tar.gz
           retention-days: 30
 
+  # The app as an AppImage and a .deb. On the oldest runners, since both need at
+  # least the glibc they were built with: 2.35, so Ubuntu 22.04 and Debian 12.
+  app-linux:
+    name: App (Linux, ${{ matrix.arch }})
+    needs: version
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04 }
+          - { arch: arm64, runner: ubuntu-22.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-deps
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The tool and the runtime it puts in the image, which it would otherwise
+      # fetch unpinned. It is an AppImage itself, and the runners have no FUSE.
+      - name: appimagetool
+        run: |
+          case "$(uname -m)" in
+            x86_64)
+              tool_sha=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+              runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+            aarch64)
+              tool_sha=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+              runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+          esac
+          tool="$RUNNER_TEMP/appimagetool" runtime="$RUNNER_TEMP/runtime"
+          curl -fsSL --retry 3 -o "$tool" \
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$(uname -m).AppImage"
+          curl -fsSL --retry 3 -o "$runtime" \
+            "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$(uname -m)"
+          printf '%s  %s\n' "$tool_sha" "$tool" "$runtime_sha" "$runtime" | sha256sum -c -
+          chmod +x "$tool"
+          printf '%s\n' "APPIMAGETOOL=$tool" "APPIMAGE_RUNTIME=$runtime" APPIMAGE_EXTRACT_AND_RUN=1 >> "$GITHUB_ENV"
+      - run: mise-tasks/gui/bundle
+        env:
+          PHOTOWALKER_VERSION: ${{ needs.version.outputs.main-version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-linux-${{ matrix.arch }}
+          path: |
+            target/gui/*.AppImage
+            target/gui/*.deb
+          retention-days: 30
+
+  # The Mac app, signed with the Developer ID whether or not it is released:
+  # the updater takes only an app signed as the one it replaces was, and that
+  # may be a build from main.
+  app-macos:
+    name: App (macOS)
+    needs: version
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/developer-id
+        with:
+          certificate-p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      - run: mise-tasks/gui/bundle
+        env:
+          PHOTOWALKER_VERSION: ${{ needs.version.outputs.main-version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-signed
+          path: target/gui/Photowalker.dmg
+          retention-days: 7
+
+  # Apple's notary, waited for on Linux, so that no Mac is held for as long as
+  # it takes. A submission is known by its file's name, the hash of what is in
+  # it: re-running this job after a timeout takes up the one already made.
+  app-notarise:
+    name: Notarise the Mac app
+    needs: app-macos
+    if: ${{ !cancelled() && needs.app-macos.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-signed
+      - uses: ./.github/actions/notary
+        with:
+          api-key-p8: ${{ secrets.APPLE_API_KEY_P8 }}
+          api-key-id: ${{ secrets.APPLE_API_KEY_ID }}
+          api-issuer-id: ${{ secrets.APPLE_API_ISSUER_ID }}
+      - name: Notarise and staple the DMG
+        run: |
+          dmg="$RUNNER_TEMP/photowalker-$(sha256sum Photowalker.dmg | cut -c1-12).dmg"
+          cp Photowalker.dmg "$dmg"
+          mise-tasks/notarise "$dmg"
+          rcodesign staple "$dmg"
+          # Read whole before it is searched: rcodesign panics on a closed pipe.
+          info=$(rcodesign print-signature-info "$dmg")
+          grep -q 'slot: Ticket' <<< "$info" || { echo "::error::no ticket stapled to the DMG"; exit 1; }
+          mv "$dmg" Photowalker.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-macos
+          path: Photowalker.dmg
+          retention-days: 30
+
   # The service's static binary, each on a runner of its own architecture, so
   # nothing is emulated or cross-compiled.
   auth-build:
@@ -320,7 +470,7 @@ jobs:
     name: Checks
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [check, audit, version, package, linux, auth-build, auth-image]
+    needs: [check, gui, audit, version, package, linux, app-linux, auth-build, auth-image]
     if: always()
     steps:
       - env:
@@ -384,9 +534,9 @@ jobs:
           read -ra crates <<< "$CRATES"
           cargo publish --locked --no-verify "${crates[@]}"
 
-  # Creates the tag through the API, on the commit that was built, with the
-  # Linux binaries. `plugin-asset` adds what the Mac builds, and only then is it
-  # the latest release.
+  # Creates the tag through the API, on the commit that was built, with what
+  # Linux builds. `plugin-asset` and `app-asset` add what the Macs do, and only
+  # then is it the latest release.
   publish:
     name: GitHub release
     runs-on: ubuntu-24.04
@@ -403,7 +553,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: photowalker-linux-*
+          pattern: "*-linux-*"
           merge-multiple: true
       - name: Release notes
         run: |
@@ -420,7 +570,10 @@ jobs:
           name: v${{ env.VERSION }}
           body_path: ${{ runner.temp }}/notes.md
           make_latest: false
-          files: photowalker-linux-*.tar.gz
+          files: |
+            photowalker-linux-*.tar.gz
+            photowalker-gui*.AppImage
+            photowalker-gui*.deb
 
   plugin-asset:
     name: Add the plug-in to the release
@@ -439,7 +592,108 @@ jobs:
         with:
           name: plugin
       - run: gh release upload "$TAG" photowalker.lrplugin.zip photowalker-macos.tar.gz --clobber
+
+  app-asset:
+    name: Add the Mac app to the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [version, publish, app-notarise]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.app-notarise.result == 'success' }}
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-macos
+      - run: gh release upload "$TAG" Photowalker.dmg --clobber
+
+  # The latest is where download links and the app's updater are sent, so it is
+  # one that has everything.
+  latest:
+    name: Mark the release as the latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: [version, plugin-asset, app-asset]
+    if: ${{ !cancelled() && needs.plugin-asset.result == 'success' && needs.app-asset.result == 'success' }}
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.version.outputs.version }}
+    steps:
       - run: gh release edit "$TAG" --latest
+
+  # The app's build from main: one prerelease, tagged `main-build` and titled
+  # with the build's version, whose files each build replaces. The app installs
+  # it by itself for those who follow main, so it waits for the checks and the
+  # notary. An older run that finishes late leaves a newer build alone. The
+  # files go up before the title: an app that looks in between installs the
+  # newer build under the older name, and not the other way round, which it
+  # would do again at every check.
+  main-build:
+    name: Publish the app's build from main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: [version, checks, app-linux, app-notarise]
+    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.app-linux.result == 'success' && needs.app-notarise.result == 'success' && needs.version.outputs.main-version != '' }}
+    concurrency:
+      group: main-build
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+      VERSION: ${{ needs.version.outputs.main-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: app-linux-*
+          path: files
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-macos
+          path: files
+      - name: Publish
+        run: |
+          # Only what the updater takes, whose names never change.
+          files=(files/Photowalker.dmg files/*.AppImage)
+          # Only a 404 means that there is no build from main yet.
+          if out=$(gh api "repos/$GH_REPO/releases/tags/main-build" --jq .name 2>&1); then
+            published=$out
+          elif grep -q 'HTTP 404' <<< "$out"; then
+            published=
+          else
+            echo "::error::cannot read the build from main: $out"
+            exit 1
+          fi
+          if [ -n "$published" ] && [ "${published##*-main.}" -ge "${VERSION##*-main.}" ]; then
+            echo "::notice::$published is already published, and $VERSION is older"
+            exit 0
+          fi
+          last=$(git describe --tags --abbrev=0 --match 'v*' HEAD)
+          notes=$(
+            printf 'The app as of %s, after %s. Not a release: photowalker installs it only for those who chose builds from main.\n\n' "$GITHUB_SHA" "$last"
+            git log --format='- %s' "$last..HEAD"
+          )
+          if [ -z "$published" ]; then
+            gh release create main-build "${files[@]}" --prerelease --latest=false \
+              --target "$GITHUB_SHA" --title "$VERSION" --notes "$notes"
+          else
+            gh release upload main-build "${files[@]}" --clobber
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/main-build" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+            gh release edit main-build --prerelease --title "$VERSION" --notes "$notes"
+          fi
 
   # The image's version tag, then the package that pins it, then the release,
   # which jaritanet's updater reads as proof that both exist. Every step can

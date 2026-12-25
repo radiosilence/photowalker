@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="116" fill="#24332B"/>
+  <!-- The walk, up to where the photo was taken. -->
+  <path d="M 92 176 C 92 104 196 104 194 184 C 192 262 92 262 96 344 C 100 432 244 440 318 396" fill="none" stroke="#EDEAE2" stroke-width="22" stroke-linecap="round" stroke-dasharray="1 40"/>
+  <!-- A pin with a lens for its eye. -->
+  <path d="M 330 366 C 296 312 238 262 238 196 A 92 92 0 0 1 422 196 C 422 262 364 312 330 366 Z" fill="#E65E5E"/>
+  <circle cx="330" cy="194" r="50" fill="#EDEAE2"/>
+  <circle cx="330" cy="194" r="32" fill="#24332B"/>
+  <circle cx="342" cy="182" r="9" fill="#EDEAE2"/>
+</svg>

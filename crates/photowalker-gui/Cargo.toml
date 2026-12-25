@@ -1,0 +1,40 @@
+[package]
+name = "photowalker-gui"
+description = "The photowalker app, in GPUI with kōan's koan-kit"
+version.workspace = true
+edition.workspace = true
+license = "AGPL-3.0-or-later"
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# GPUI's Metal shaders compiled at launch rather than at build time, so a
+# development build needs only the Command Line Tools. Releases leave it off.
+runtime-shaders = ["koan-kit/runtime-shaders"]
+
+[dependencies]
+photowalker = { path = "../photowalker", default-features = false }
+photowalker-core.workspace = true
+# koan-kit and GPUI pinned together: koan-kit's revision of koan, and the
+# radiosilence/gpui revision that koan's workspace pins, so Cargo builds a
+# single GPUI. Bump them together.
+koan-kit = { git = "https://github.com/radiosilence/koan", rev = "f2adabd7b2c49a8c23449980589cc60433fb8975" }
+anyhow = "1.0.105"
+futures = "0.3"
+image = { version = "0.25.1", default-features = false, features = ["png"] }
+jiff = { workspace = true, features = ["serde", "tzdb-bundle-always"] }
+jpeg-decoder = { version = "0.3.2", default-features = false }
+notify = "8"
+rayon = "1"
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+
+[dev-dependencies]
+image = { version = "0.25.1", default-features = false, features = ["jpeg", "png"] }
+gpui = { package = "gpui-koan", git = "https://github.com/radiosilence/gpui", rev = "8c3fe1fda433b39b3191ca5b1165521d0d60fa52", features = ["test-support"] }
+gpui_platform = { package = "gpui-koan-platform", git = "https://github.com/radiosilence/gpui", rev = "8c3fe1fda433b39b3191ca5b1165521d0d60fa52", features = ["font-kit", "test-support"] }

@@ -49,6 +49,35 @@ pub fn read(xmp: &str) -> Taken {
         offset: None,
         camera: None,
         located: has_place(xmp.as_bytes()),
+        place: place(&document),
+    }
+}
+
+/// The place some XMP holds, when it can be read.
+fn place(document: &Document) -> Option<Place> {
+    let angle = |name| degrees(&property(document, name)?);
+    let below = property(document, "GPSAltitudeRef").is_some_and(|side| side == "1");
+    let altitude = property(document, "GPSAltitude").and_then(|metres| {
+        let (over, under) = metres.split_once('/').unwrap_or((&metres, "1"));
+        let metres = over.parse::<f64>().ok()? / under.parse::<f64>().ok()?;
+        Some(if below { -metres } else { metres })
+    });
+    Place::new(angle("GPSLatitude")?, angle("GPSLongitude")?, altitude)
+}
+
+/// `33,30.5S` or `33,30,30S`: degrees, minutes, perhaps seconds, and a side.
+fn degrees(text: &str) -> Option<f64> {
+    let side = text.chars().next_back()?;
+    let mut total = 0.0;
+    let mut size = 1.0;
+    for part in text.strip_suffix(side)?.split(',') {
+        total += part.trim().parse::<f64>().ok()? / size;
+        size *= 60.0;
+    }
+    match side {
+        'N' | 'E' => Some(total),
+        'S' | 'W' => Some(-total),
+        _ => None,
     }
 }
 
@@ -201,6 +230,20 @@ mod tests {
         assert_eq!(values(&xmp, "GPSLongitude"), ["151,15.000000E"]);
         assert_eq!(values(&xmp, "GPSAltitude"), ["1250/100"]);
         assert!(has_place(xmp.as_bytes()));
+        assert_eq!(read(&xmp).place, Some(HERE));
+    }
+
+    #[test]
+    fn a_place_is_read_with_seconds_and_without_and_a_broken_one_is_still_there() {
+        let taken = |latitude| read(&EDITED.replace("1,0.0N", latitude));
+        let latitude = |text| taken(text).place.map(|place| place.latitude);
+        assert_eq!(latitude("30,30.0S"), Some(-30.5));
+        assert_eq!(latitude("30,29,60N"), Some(30.5));
+        assert_eq!(taken("30,30.0S").place.and_then(|p| p.altitude), Some(5.0));
+        for broken in ["30,30.0", "north", "99,0.0N"] {
+            assert_eq!(latitude(broken), None, "{broken}");
+            assert!(taken(broken).located, "{broken}");
+        }
     }
 
     #[test]
