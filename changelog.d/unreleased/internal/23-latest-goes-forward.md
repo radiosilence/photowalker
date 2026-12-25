@@ -1,0 +1,1 @@
+- **A release that finishes late no longer replaces a newer one as the latest.** Its Mac app can wait long enough for a Mac that the next release is out first.
