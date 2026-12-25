@@ -6,6 +6,7 @@ mod connect;
 mod credentials;
 mod files;
 mod lightroom;
+mod report;
 mod strava;
 mod tag;
 mod walks;
@@ -22,9 +23,9 @@ use clap_complete::Shell;
 use crate::{
     cache::Cache,
     credentials::{App, Credentials},
+    lightroom::Match,
     strava::Strava,
     tag::Tag,
-    walks::Matching,
 };
 
 #[derive(Parser)]
@@ -53,10 +54,20 @@ enum Command {
     Status,
     /// Give up access to Strava and forget the sign-in
     Disconnect,
-    /// Place photos for another program. Reads lines of id, capture time and,
-    /// if known, file, with tabs between; writes lines of `place`, id,
-    /// latitude, longitude and altitude, and of `say` and a sentence
-    Match(Matching),
+    /// Say where photos were taken, for the Lightroom plug-in. To place photo
+    /// files yourself, use `photowalker tag`.
+    ///
+    /// Reads a line for each photo, with tabs between the fields:
+    ///
+    ///   <id>  <capture time>  <file, if known>
+    ///
+    /// Then writes a line for each photo it could place, and sentences to show
+    /// the user:
+    ///
+    ///   place  <id>  <latitude>  <longitude>  <altitude, if known>
+    ///   say    <sentence>
+    #[command(hide = true, verbatim_doc_comment)]
+    Match(Match),
     /// Print a shell's completions
     Completions { shell: Shell },
 }
@@ -112,9 +123,15 @@ fn run(command: Command) -> Result<()> {
             println!("Not connected");
         }
         Command::Tag(tag) => tag.run()?,
-        Command::Match(matching) => lightroom::run(&matching)?,
+        Command::Match(asked) => lightroom::run(&asked)?,
         Command::Completions { shell } => {
-            clap_complete::generate(shell, &mut Cli::command(), "photowalker", &mut io::stdout());
+            // clap would complete a hidden command like any other.
+            let all = Cli::command();
+            let shown = all.get_subcommands().filter(|one| !one.is_hide_set());
+            let mut shown = clap::Command::new("photowalker")
+                .version(env!("CARGO_PKG_VERSION"))
+                .subcommands(shown.cloned());
+            clap_complete::generate(shell, &mut shown, "photowalker", &mut io::stdout());
         }
     }
     Ok(())

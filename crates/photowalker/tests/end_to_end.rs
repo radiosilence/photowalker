@@ -574,7 +574,11 @@ fn tag_writes_into_a_jpeg_and_beside_a_raw_file_and_only_once() {
     let dry = home
         .run(&strava, &[&arguments[..], &["-n"]].concat(), "")
         .expect("dry run");
-    assert!(dry.contains("1.JPG\t30.0050000\t31.2000000"), "{dry}");
+    assert!(
+        dry.contains("  1.JPG      09:42:30  30.00500, 31.20000\n")
+            && dry.contains("nothing was written"),
+        "{dry}"
+    );
     assert_eq!(
         fs::read(path("1.JPG")).expect("jpeg"),
         jpeg(&raw),
@@ -582,7 +586,19 @@ fn tag_writes_into_a_jpeg_and_beside_a_raw_file_and_only_once() {
     );
 
     let output = home.run(&strava, &arguments, "").expect("tag");
-    assert!(output.contains("2 of 2 photos can be placed"), "{output}");
+    assert_eq!(
+        output,
+        "walk.gpx, 15 Dec 2026 09:42 to 09:43
+  1.JPG      09:42:30  30.00500, 31.20000
+  raw/2.NEF  09:42:30  30.00500, 31.20000
+
+2 photos
+    1  placed, in the file itself
+    1  placed, in an .xmp file beside the raw
+
+Camera clock read as the time zone the camera recorded.
+"
+    );
     let tagged = fs::read(path("1.JPG")).expect("jpeg");
     assert!(tagged.ends_with(b"picture\xff\xd9"));
     let taken = photowalker_core::photo::read(std::io::Cursor::new(tagged)).expect("read");
@@ -596,12 +612,58 @@ fn tag_writes_into_a_jpeg_and_beside_a_raw_file_and_only_once() {
     assert!(sidecar.contains("30,0.300000N"), "{sidecar}");
 
     let again = home.run(&strava, &arguments, "").expect("again");
-    assert!(again.contains("2 already had a location"), "{again}");
+    assert!(again.contains("    2  already had a location"), "{again}");
     assert_eq!(
         fs::read_dir(&folder).expect("folder").count(),
         3,
         "a draft was left behind"
     );
+}
+
+#[test]
+fn tag_links_to_the_walk_and_the_map_and_counts_every_photo_on_the_walk() {
+    let (home, strava) = (Home::signed_in(), Strava::start());
+    let path = |name: &str| home.0.path().join(name);
+    fs::write(path("1.nef"), photo("+02:00")).expect("raw");
+    fs::write(path("2.nef"), photo("+02:00")).expect("raw");
+    let folder = home.0.path().to_str().expect("text").to_owned();
+    let first = path("1.nef").to_str().expect("text").to_owned();
+    home.run(&strava, &["tag", &first], "").expect("the first");
+
+    let mut command = Command::new(BINARY);
+    home.settle(&mut command, &strava);
+    command.args(["tag", &folder]).env("CLICOLOR_FORCE", "1");
+    let output = command.output().expect("run");
+    let shown = String::from_utf8(output.stdout).expect("text");
+    // The walk's own name has a tab in it.
+    for part in [
+        "Morning Walk",
+        "View on Strava: \x1b[4mhttps://www.strava.com/activities/7",
+        "\x1b]8;;file://",
+        "\x1b]8;;https://www.openstreetmap.org/?mlat=30.000500&mlon=31.000000#map=18/30.000500/31.000000\x1b\\30.00050, 31.00000",
+        "and 1 that already had a location",
+        "    1  placed",
+        "    1  already had a location",
+    ] {
+        assert!(shown.contains(part), "{part:?} is not in {shown:?}");
+    }
+}
+
+#[test]
+fn match_is_the_plug_ins_and_names_tag_to_anyone_else() {
+    let (home, strava) = (Home::new(), Strava::start());
+    let error = home
+        .run(&strava, &["match", "."], "")
+        .expect_err("a folder");
+    assert!(error.contains("photowalker tag ."), "{error}");
+    for listed in [
+        &["--help"][..],
+        &["completions", "zsh"],
+        &["completions", "bash"],
+    ] {
+        let listed = home.run(&strava, listed, "").expect("list");
+        assert!(!listed.contains("Lightroom plug-in"), "{listed}");
+    }
 }
 
 #[test]
@@ -795,7 +857,10 @@ fn tag_leaves_apps_libraries_alone_and_takes_a_time_corrected_in_a_sidecar() {
         track.to_str().expect("text"),
     ];
     let output = home.run(&strava, &arguments, "").expect("tag");
-    assert!(output.contains("1 of 1 photo can be placed"), "{output}");
+    assert!(
+        output.contains("    1  placed, in an .xmp file"),
+        "{output}"
+    );
     let named = [
         "tag",
         library.to_str().expect("text"),

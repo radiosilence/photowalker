@@ -18,7 +18,7 @@ use photowalker_core::{
 };
 use tempfile::NamedTempFile;
 
-fn home(photo: &Path) -> Option<Home> {
+pub fn home(photo: &Path) -> Option<Home> {
     photo::home(photo.extension()?.to_str()?)
 }
 
