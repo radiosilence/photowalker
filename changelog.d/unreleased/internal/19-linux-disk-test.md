@@ -1,0 +1,1 @@
+- **The app's test of the list of disks compiles on Linux.** Clippy refused it there, and no other system compiles it.

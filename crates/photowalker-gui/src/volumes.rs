@@ -217,7 +217,10 @@ mod tests {
     fn a_folder_that_is_only_read_has_not_changed() {
         let folder = tempfile::tempdir().expect("folder");
         let (tell, told) = std::sync::mpsc::channel();
-        let mut watcher = watcher(move || drop(tell.send(()))).expect("a watcher");
+        let changed = move || {
+            let _ = tell.send(());
+        };
+        let mut watcher = watcher(changed).expect("a watcher");
         watcher
             .watch(folder.path(), RecursiveMode::NonRecursive)
             .expect("watched");
