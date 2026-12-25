@@ -21,7 +21,7 @@ use crate::{
     settings::Settings,
     start::{Open, Start},
     thumbs,
-    ui::{count, insets, phone, wide},
+    ui::{insets, phone, wide},
     welcome::{Finished, Welcome},
 };
 
@@ -116,16 +116,15 @@ impl Shell {
     /// Whether the app may close now. While photos are written it asks, and if
     /// that is meant, goes once those begun are finished.
     pub fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let roll = self.roll.read(cx);
-        let Some(run) = roll.run.as_ref().filter(|run| !run.over) else {
+        if !self.roll.read(cx).is_writing() {
             return true;
-        };
-        let left = run.total - run.done - run.failed;
+        }
+        // The run goes on behind the question, so this counts nothing.
         let ask = Confirm {
             title: "stop tagging?".into(),
             verb: "stop and quit".into(),
             destructive: false,
-            lines: vec![format!("{} not tagged yet.", count(left, "photo")).into()],
+            lines: vec!["Photos it has not reached yet are left as they are.".into()],
             note: Some("Those begun are finished first.".into()),
         };
         let roll = self.roll.clone();

@@ -5,7 +5,8 @@
 //! cargo run -p photowalker-gui --profile gui-dev --example shot -- target/shot.png [page] [--phone] [--size w,h] [--click x,y] [--scroll x,y,dy]
 //!
 //! The pages: `welcome`, `maps`, `home`, `start`, `photos`, `alone` (photos with
-//! no walks), `tagged` (once they are written), `options`, `settings`.
+//! no walks), `tagged` (once they are written), `leaving` (closed while they are
+//! being written), `options`, `settings`.
 
 use std::{
     error::Error,
@@ -276,7 +277,10 @@ fn draw(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         koan_kit::components::host(made, window, cx)
     })?;
     let shell = shell.ok_or("no window")?;
-    let opens = matches!(page.as_str(), "photos" | "alone" | "tagged" | "options");
+    let opens = matches!(
+        page.as_str(),
+        "photos" | "alone" | "tagged" | "leaving" | "options"
+    );
     settle(&mut cx, |cx| {
         let account = shell.read(cx).account.read(cx);
         !matches!(account.state, photowalker_gui::account::State::Looking)
@@ -314,6 +318,14 @@ fn draw(args: Vec<String>) -> Result<(), Box<dyn Error>> {
             let roll = shell.read(cx).roll.read(cx);
             roll.run.as_ref().is_some_and(|run| run.over)
         });
+    }
+    if page == "leaving" {
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.roll.update(cx, |roll, cx| roll.tag(cx));
+                assert!(!shell.may_leave(window, cx), "it left without asking");
+            });
+        })?;
     }
     if page == "options" {
         cx.update_window(window.into(), |_, window, cx| {

@@ -3,7 +3,7 @@
 set -euo pipefail
 mkdir -p target/shots
 cargo build -p photowalker-gui --profile gui-dev --features runtime-shaders --example shot
-for page in welcome maps home start photos alone tagged settings; do
+for page in welcome maps home start photos alone tagged leaving settings; do
   target/gui-dev/examples/shot "target/shots/$page.png" "$page"
   target/gui-dev/examples/shot "target/shots/phone-$page.png" "$page" --phone
 done
