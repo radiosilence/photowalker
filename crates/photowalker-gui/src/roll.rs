@@ -34,7 +34,7 @@ use crate::{
     account::{Account, Changed},
     prefs::Prefs,
     volumes,
-    work::off,
+    work::{caught, off},
 };
 
 /// Held while Strava is spoken to. Two renewals of one sign-in at once would
@@ -165,6 +165,8 @@ pub struct Roll {
     pub groups: Vec<Group>,
     pub run: Option<Run>,
     listed: Arc<Mutex<Listed>>,
+    /// Something changed what photos are placed by while they were written.
+    stale: bool,
     account: Entity<Account>,
     /// Cleared when what is being matched is no longer wanted.
     wanted: Arc<AtomicBool>,
@@ -184,7 +186,7 @@ impl Roll {
     pub fn new(account: Entity<Account>, cx: &mut Context<Self>) -> Self {
         let changed = cx.subscribe(&account, |this, _, _: &Changed, cx| {
             this.listed = Arc::default();
-            if !this.by_files {
+            if !this.by_files && !this.is_writing() {
                 this.found = Match::Nothing;
             }
             this.look(cx);
@@ -211,6 +213,7 @@ impl Roll {
             groups: Vec::new(),
             run: None,
             listed: Arc::default(),
+            stale: false,
             account,
             wanted: Arc::default(),
             reading: None,
@@ -349,10 +352,14 @@ impl Roll {
     /// Looks for the walks the photos were taken on. All of them are asked
     /// about, chosen or not, since each says something of its camera's clock.
     pub fn look(&mut self, cx: &mut Context<Self>) {
+        self.stale = self.is_writing();
+        if self.stale {
+            return;
+        }
         self.wanted.store(false, Ordering::Relaxed);
         self.looking = None;
         cx.notify();
-        if !matches!(self.phase, Phase::Ready) || self.is_writing() {
+        if !matches!(self.phase, Phase::Ready) {
             return;
         }
         self.run = None;
@@ -600,7 +607,10 @@ impl Roll {
                 }
                 let _ = tell.unbounded_send(Wrote::Begun(index));
                 // Read again, so that what is shown is what is in the file.
-                let done = files::write(&path, place).and_then(|()| files::read(&path));
+                let done = caught(|| {
+                    files::write(&path, place)?;
+                    files::read(&path)
+                });
                 let done = done.map_err(|error| format!("{error:#}").into());
                 let _ = tell.unbounded_send(Wrote::Done(index, done));
             });
@@ -621,6 +631,9 @@ impl Roll {
             this.update(cx, |this, cx| {
                 if let Some(run) = &mut this.run {
                     run.over = true;
+                }
+                if this.stale {
+                    this.look(cx);
                 }
                 cx.notify();
             })
@@ -730,7 +743,8 @@ fn read(paths: Vec<PathBuf>) -> mpsc::UnboundedReceiver<(usize, Result<Taken, Sh
     let (tell, told) = mpsc::unbounded();
     rayon::spawn(move || {
         let _ = paths.par_iter().enumerate().try_for_each(|(index, path)| {
-            let taken = files::read(path).map_err(|error| format!("{error:#}").into());
+            let taken = caught(|| files::read(path));
+            let taken = taken.map_err(|error| format!("{error:#}").into());
             tell.unbounded_send((index, taken))
         });
     });

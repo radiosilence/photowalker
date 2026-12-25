@@ -269,111 +269,111 @@ fn draw(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         theme::KoanTheme::set_touch(phone, cx);
         cx.set_global(Prefs::load());
     });
+    let mut shell = None;
+    let window = cx.open_headless_window(size(px(width), px(height)), |window, cx| {
+        let made = cx.new(|cx| Shell::new(window, cx));
+        shell = Some(made.clone());
+        koan_kit::components::host(made, window, cx)
+    })?;
+    let shell = shell.ok_or("no window")?;
+    let opens = matches!(page.as_str(), "photos" | "alone" | "tagged" | "options");
+    settle(&mut cx, |cx| {
+        let account = shell.read(cx).account.read(cx);
+        !matches!(account.state, photowalker_gui::account::State::Looking)
+    });
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| match page.as_str() {
+            "welcome" => shell.show(Page::Welcome, cx),
+            "maps" | "home" => {
+                let step = if page == "maps" { 1 } else { 2 };
+                shell.welcome.update(cx, |welcome, cx| welcome.go(step, cx));
+                shell.show(Page::Welcome, cx);
+            }
+            "settings" => shell.show(Page::Settings, cx),
+            "start" => shell.show(Page::Start, cx),
+            _ => shell.open(vec![photos.clone()], cx),
+        });
+    });
+    if opens {
+        settle(&mut cx, |cx| {
+            let roll = shell.read(cx).roll.read(cx);
+            let found = match roll.found {
+                Match::Found(_) | Match::Failed(_) => true,
+                Match::Nothing => page == "alone",
+                Match::Looking(_) => false,
+            };
+            matches!(roll.phase, Phase::Ready) && !roll.shots.is_empty() && found
+        });
+    }
+    if page == "tagged" {
+        cx.update(|cx| {
+            let roll = shell.read(cx).roll.clone();
+            roll.update(cx, |roll, cx| roll.tag(cx));
+        });
+        settle(&mut cx, |cx| {
+            let roll = shell.read(cx).roll.read(cx);
+            roll.run.as_ref().is_some_and(|run| run.over)
+        });
+    }
+    if page == "options" {
+        cx.update_window(window.into(), |_, window, cx| {
+            let photos = shell.read(cx).photos.clone();
+            photos.update(cx, |photos, cx| photos.show_options(window, cx));
+        })?;
+    }
+    frames(&mut cx, window.into(), 12)?;
+    for (click, at) in &inputs {
+        let [x, y, rest @ ..] = at.as_slice() else {
+            continue;
+        };
+        let position = gpui::point(px(*x), px(*y));
+        let events = if *click {
+            vec![
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    position,
+                    button: gpui::MouseButton::Left,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    position,
+                    button: gpui::MouseButton::Left,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }),
+            ]
+        } else {
+            let down = rest.first().copied().unwrap_or(400.0);
+            vec![
+                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }),
+                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                    position,
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-down))),
+                    ..Default::default()
+                }),
+            ]
+        };
+        for event in events {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })?;
+            cx.run_until_parked_with_frame();
+        }
+        cx.advance_clock(Duration::from_secs(1));
+        frames(&mut cx, window.into(), 8)?;
+    }
     let mut shots = Vec::new();
     for dark in [true, false] {
-        let mut shell = None;
-        let window = cx.open_headless_window(size(px(width), px(height)), |window, cx| {
-            let made = cx.new(|cx| Shell::new(window, cx));
-            shell = Some(made.clone());
-            koan_kit::components::host(made, window, cx)
-        })?;
-        let shell = shell.ok_or("no window")?;
         cx.update_window(window.into(), |_, window, cx| {
             theme::pin_appearance(Some(dark), window, cx);
         })?;
-        let opens = matches!(page.as_str(), "photos" | "alone" | "tagged" | "options");
-        settle(&mut cx, |cx| {
-            let account = shell.read(cx).account.read(cx);
-            !matches!(account.state, photowalker_gui::account::State::Looking)
-        });
-        cx.update(|cx| {
-            shell.update(cx, |shell, cx| match page.as_str() {
-                "welcome" => shell.show(Page::Welcome, cx),
-                "maps" | "home" => {
-                    let step = if page == "maps" { 1 } else { 2 };
-                    shell.welcome.update(cx, |welcome, cx| welcome.go(step, cx));
-                    shell.show(Page::Welcome, cx);
-                }
-                "settings" => shell.show(Page::Settings, cx),
-                "start" => shell.show(Page::Start, cx),
-                _ => shell.open(vec![photos.clone()], cx),
-            });
-        });
-        if opens {
-            settle(&mut cx, |cx| {
-                let roll = shell.read(cx).roll.read(cx);
-                let found = match roll.found {
-                    Match::Found(_) | Match::Failed(_) => true,
-                    Match::Nothing => page == "alone",
-                    Match::Looking(_) => false,
-                };
-                matches!(roll.phase, Phase::Ready) && !roll.shots.is_empty() && found
-            });
-        }
-        if page == "tagged" {
-            cx.update(|cx| {
-                let roll = shell.read(cx).roll.clone();
-                roll.update(cx, |roll, cx| roll.tag(cx));
-            });
-            settle(&mut cx, |cx| {
-                let roll = shell.read(cx).roll.read(cx);
-                roll.run.as_ref().is_some_and(|run| run.over)
-            });
-        }
-        if page == "options" {
-            cx.update_window(window.into(), |_, window, cx| {
-                let photos = shell.read(cx).photos.clone();
-                photos.update(cx, |photos, cx| photos.show_options(window, cx));
-            })?;
-        }
-        frames(&mut cx, window.into(), 12)?;
-        for (click, at) in &inputs {
-            let [x, y, rest @ ..] = at.as_slice() else {
-                continue;
-            };
-            let position = gpui::point(px(*x), px(*y));
-            let events = if *click {
-                vec![
-                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                        position,
-                        button: gpui::MouseButton::Left,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                        first_mouse: false,
-                    }),
-                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                        position,
-                        button: gpui::MouseButton::Left,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                    }),
-                ]
-            } else {
-                let down = rest.first().copied().unwrap_or(400.0);
-                vec![
-                    gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                        position,
-                        pressed_button: None,
-                        modifiers: Default::default(),
-                    }),
-                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
-                        position,
-                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-down))),
-                        ..Default::default()
-                    }),
-                ]
-            };
-            for event in events {
-                cx.update_window(window.into(), |_, window, cx| {
-                    window.dispatch_event(event, cx);
-                })?;
-                cx.run_until_parked_with_frame();
-            }
-            cx.advance_clock(Duration::from_secs(1));
-            frames(&mut cx, window.into(), 8)?;
-        }
+        frames(&mut cx, window.into(), 8)?;
         shots.push(koan_kit::rgba(cx.capture_screenshot(window.into())?));
-        cx.update(koan_kit::components::sheet::close);
     }
     let (w, h) = (shots[0].width(), shots[0].height());
     let mut sheet = RgbaImage::new(w * 2, h);
