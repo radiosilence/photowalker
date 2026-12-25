@@ -495,6 +495,9 @@ jobs:
     timeout-minutes: 20
     needs: [version, checks]
     if: ${{ !cancelled() && needs.checks.result == 'success' && needs.version.outputs.release == 'true' }}
+    # crates.io trusts this environment, which only main may use. Without it a
+    # branch could edit this workflow and publish an unreviewed version.
+    environment: crates-io
     permissions:
       contents: read
       id-token: write
