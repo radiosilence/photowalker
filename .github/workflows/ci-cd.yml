@@ -637,6 +637,47 @@ jobs:
             | .tag_name' | sort -V | tail -1)
           gh release edit "${newest:?no release has every file for macOS}" --latest
 
+  # The app's cask in radiosilence/homebrew-tap follows the latest release,
+  # whatever this run built, so a run that fails here is made good by the next
+  # push to main.
+  cask:
+    name: Update the Homebrew cask
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: latest
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && contains(fromJSON('["success", "skipped"]'), needs.latest.result) }}
+    concurrency:
+      group: cask
+      cancel-in-progress: false
+    env:
+      GH_REPO: ${{ github.repository }}
+      # The workflow's own token cannot write to the tap.
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::RELEASE_TOKEN is not set; the Homebrew tap cannot be updated"
+            exit 1
+          fi
+          read -r version sha < <(gh api "repos/$GH_REPO/releases/latest" --jq '
+            [(.tag_name | ltrimstr("v")), (.assets[] | select(.name == "Photowalker.dmg").digest | ltrimstr("sha256:"))] | join(" ")')
+          if [ -z "$sha" ]; then
+            echo "::notice::the latest release, ${version:?no latest release}, has no Mac app"
+            exit 0
+          fi
+          tap=$RUNNER_TEMP/tap
+          git clone -q --depth 1 "https://x-access-token:$GH_TOKEN@github.com/radiosilence/homebrew-tap.git" "$tap"
+          mise-tasks/gui/cask "$tap" "$version" "$sha"
+          cd "$tap"
+          git add Casks/photowalker.rb
+          git diff --cached --quiet && exit 0
+          git -c user.name="github-actions[bot]" -c user.email="github-actions[bot]@users.noreply.github.com" \
+            commit -qm "photowalker $version"
+          git push -q
+
   # The app's build from main: one prerelease, tagged `main-build` and titled
   # with the build's version, whose files each build replaces. The app installs
   # it by itself for those who follow main, so it waits for the checks and the
