@@ -56,6 +56,22 @@ photowalker connect                                   # sign in to Strava
 photowalker completions zsh                           # or bash, fish, elvish, powershell
 ```
 
+It lists each photo under the walk it was taken on, and accounts for the rest:
+
+```
+Morning Walk, 15 Dec 2026 09:42 to 10:56
+View on Strava: https://www.strava.com/activities/7
+  DSCF0001.RAF  09:52:00  30.01000, 31.00000
+  DSCF0002.RAF  09:53:30  30.01150, 31.00000
+  and 13 that already had a location
+
+15 photos
+    2  placed, in an .xmp file beside the raw
+   13  already had a location and left alone; --replace changes that
+```
+
+A camera paired with a phone may already have put the phone's location in some of them, which can be a minute or more old. In a terminal that supports links, a photo's name opens the photo and its place opens a map.
+
 Point it at everything if that is easier: photos taken away from any walk are left as they are. Strava is asked once for the list of walks between the first photo and the last, 200 to a request, and then once for each walk that has photos on it. It allows a hundred requests a quarter of an hour; past that, run the same command again later and it carries on from where it stopped.
 
 Folders are searched all the way down, except for those that belong to an app, such as a Photos library or Lightroom's previews. `--clock`, `--fast` and `--slack` do what **Adjust** does, and `--replace` changes locations photos already have.
@@ -83,13 +99,13 @@ Lightroom reads locations when it imports. For photos already in its catalogue u
 | Path | What |
 |---|---|
 | `crates/photowalker-core` | Everything that decides, with no I/O: `track.rs` and `trackfile.rs` (where someone was), `clock.rs` and `matching.rs` (which walk a photo is on), `photo/` (reading and writing a photo's metadata) |
-| `crates/photowalker` | The command. `walks.rs` gets walks from Strava (`strava.rs`, `cache.rs`, `connect.rs`, `credentials.rs`) or files; `tag.rs` and `files.rs` are the terminal's side, `lightroom.rs` the plug-in's |
+| `crates/photowalker` | The command. `walks.rs` gets walks from Strava (`strava.rs`, `cache.rs`, `connect.rs`, `credentials.rs`) or files; `tag.rs`, `report.rs` and `files.rs` are the terminal's side, `lightroom.rs` the plug-in's |
 | `crates/photowalker-auth` | The service that signs users in to Strava, holding the shared app's secret, and the Pulumi package that deploys it. Its [README](https://github.com/radiosilence/photowalker/blob/main/crates/photowalker-auth/README.md) has the rest |
 | `lightroom/photowalker.lrplugin` | The plug-in: menus, dialogs and writing to the catalogue |
 | `crates/photowalker/tests` | The command and the plug-in's Lua against a stand-in for Strava |
 
 ## Privacy
 
-It talks to Strava and to photowalker's sign-in service, only when asked, and to neither when given track files. The service adds the Strava app's secret when you connect, when the sign-in is renewed and when you disconnect: it sees the sign-in as it passes and stores nothing, and never sees your walks. With `--own-app` it is not used. Walks read from Strava are kept in `~/.cache/photowalker` for a week, the longest Strava allows, so that a dry run and the real one read each once; the next run after that deletes them. Capture times and photos never leave the computer: Strava is asked for the activities between two dates. The sign-in, and your own app's secret if you use one, are in `~/.config/photowalker/credentials.json`, readable by you alone, as the walks are; **Disconnect** revokes the sign-in and deletes it all.
+It talks to Strava and to photowalker's sign-in service, only when asked, and to neither when given track files. The service adds the Strava app's secret when you connect, when the sign-in is renewed and when you disconnect: it sees the sign-in as it passes and stores nothing, and never sees your walks. With `--own-app` it is not used. Walks read from Strava are kept in `~/.cache/photowalker` for a week, the longest Strava allows, so that a dry run and the real one read each once; the next run after that deletes them. Capture times and photos never leave the computer: Strava is asked for the activities between two dates. The map links `photowalker tag` prints go to OpenStreetMap, which learns of a place only if you follow one. The sign-in, and your own app's secret if you use one, are in `~/.config/photowalker/credentials.json`, readable by you alone, as the walks are; **Disconnect** revokes the sign-in and deletes it all.
 
 MIT. Not affiliated with Strava, Garmin or Adobe.

@@ -1,0 +1,1 @@
+- **`photowalker match` no longer waits in silence at a terminal.** It is how the Lightroom plug-in asks for places, so it is out of `--help` and shell completions, and run by hand it names `photowalker tag`.

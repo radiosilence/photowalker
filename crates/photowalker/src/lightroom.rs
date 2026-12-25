@@ -3,21 +3,37 @@
 
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Write},
+    path::PathBuf,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use clap::Args;
 use jiff::civil::DateTime;
 use photowalker_core::{
     clock,
-    matching::Photo,
+    matching::{Photo, Placed},
     photo::{self, Taken},
 };
 use rayon::prelude::*;
 
 use crate::walks::Matching;
 
-pub fn run(matching: &Matching) -> Result<()> {
+#[derive(Args)]
+pub struct Match {
+    #[command(flatten)]
+    matching: Matching,
+    /// Taken only to say what they should be given to.
+    #[arg(hide = true)]
+    paths: Vec<PathBuf>,
+}
+
+pub fn run(Match { matching, paths }: &Match) -> Result<()> {
+    if !paths.is_empty() || io::stdin().is_terminal() {
+        bail!(
+            "photowalker match is how the Lightroom plug-in asks where photos were taken. To place photo files, give them or their folder to photowalker tag, as in: photowalker tag ."
+        );
+    }
     let lines: Vec<String> = io::stdin().lock().lines().collect::<Result<_, _>>()?;
     let read: Vec<_> = lines
         .par_iter()
@@ -29,10 +45,10 @@ pub fn run(matching: &Matching) -> Result<()> {
         .into_iter()
         .filter_map(|(id, photo)| Some((id, photo?)))
         .unzip();
-    let outcome = matching.place(&photos)?;
+    let outcome = matching.place(&photos)?.outcome;
 
     let mut out = io::stdout().lock();
-    for (photo, place) in &outcome.placed {
+    for Placed { photo, place, .. } in &outcome.placed {
         let altitude = place
             .altitude
             .map(|a| format!("{a:.1}"))
@@ -43,7 +59,7 @@ pub fn run(matching: &Matching) -> Result<()> {
             ids[*photo], place.latitude, place.longitude
         )?;
     }
-    for line in outcome.summary.lines() {
+    for line in outcome.summary().lines() {
         writeln!(out, "say\t{}", line.replace('\t', " "))?;
     }
     if undated > 0 && !photos.is_empty() {

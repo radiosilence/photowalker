@@ -26,6 +26,9 @@ use crate::credentials::{App, Credentials, Tokens};
 const API: &str = "https://www.strava.com/api/v3";
 const OAUTH: &str = "https://www.strava.com/oauth";
 
+/// Where a person looks at an activity: its id follows.
+pub const ACTIVITY: &str = "https://www.strava.com/activities/";
+
 /// Adds the secret of photowalker's own Strava app to a sign-in, a renewal or
 /// a revocation: `crates/photowalker-auth`.
 const SERVICE: &str = "https://photowalker.blit.cc";

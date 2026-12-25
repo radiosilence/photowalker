@@ -15,6 +15,7 @@ use photowalker_core::{
 use crate::{
     cache::Cache,
     credentials::Credentials,
+    report,
     strava::{Strava, Streams},
 };
 
@@ -73,8 +74,16 @@ fn saved_home() -> Option<TimeZone> {
     TimeZone::get(&Credentials::load().ok()??.home?).ok()
 }
 
+/// What came of looking for photos on walks.
+pub struct Matched {
+    pub outcome: Outcome,
+    pub walks: Vec<Walk>,
+    /// Each walk's id on Strava; empty when they came from files.
+    pub activities: Vec<u64>,
+}
+
 impl Matching {
-    pub fn place(&self, photos: &[Photo]) -> Result<Outcome> {
+    pub fn place(&self, photos: &[Photo]) -> Result<Matched> {
         let options = Options {
             clock: self.clock.0.clone(),
             fast_ms: i64::try_from(self.fast.as_millis())?,
@@ -92,7 +101,7 @@ impl Matching {
         }
     }
 
-    fn in_files(&self, photos: &[Photo], options: &Options) -> Result<Outcome> {
+    fn in_files(&self, photos: &[Photo], options: &Options) -> Result<Matched> {
         let mut walks = Vec::new();
         let mut tracks = Vec::new();
         for file in &self.tracks {
@@ -111,16 +120,22 @@ impl Matching {
                 tracks.push(Some(track));
             }
         }
-        matching::place(photos, &walks, options, |walk| {
+        let outcome = matching::place(photos, &walks, options, |walk| {
             tracks[walk].take().context("a track was asked for twice")
+        })?;
+        Ok(Matched {
+            outcome,
+            walks,
+            activities: Vec::new(),
         })
     }
 }
 
-fn on_strava(photos: &[Photo], options: &Options) -> Result<Outcome> {
+fn on_strava(photos: &[Photo], options: &Options) -> Result<Matched> {
     let mut credentials = Credentials::required()?;
     let strava = Strava::new()?;
-    let (ids, walks): (Vec<_>, Vec<_>) = match options.window(photos) {
+    let progress = report::working("Asking Strava for walks");
+    let (activities, walks): (Vec<_>, Vec<_>) = match options.window(photos) {
         Some((after, before)) => {
             strava.renew(&mut credentials)?;
             strava
@@ -133,8 +148,13 @@ fn on_strava(photos: &[Photo], options: &Options) -> Result<Outcome> {
     // Only a help: without it every walk is asked for.
     let cache = Cache::open().ok();
     let mut failures = 0;
-    matching::place(photos, &walks, options, |walk| {
-        let (id, walk) = (ids[walk], &walks[walk]);
+    let outcome = matching::place(photos, &walks, options, |walk| {
+        let (id, walk) = (activities[walk], &walks[walk]);
+        progress.set_message(format!(
+            "Reading {}, {}",
+            report::plain(&walk.name),
+            walk.when()
+        ));
         // One cropped on Strava since is another walk.
         let name = format!("{id}-{}-{}.json", walk.start, walk.end);
         if let Some(streams) = cache.as_ref().and_then(|cache| cache.get::<Streams>(&name)) {
@@ -154,6 +174,11 @@ fn on_strava(photos: &[Photo], options: &Options) -> Result<Outcome> {
             let _ = cache.put(&name, &streams);
         }
         Ok(streams.track(walk.start))
+    })?;
+    Ok(Matched {
+        outcome,
+        walks,
+        activities,
     })
 }
 

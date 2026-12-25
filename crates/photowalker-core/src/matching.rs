@@ -41,6 +41,21 @@ pub struct Walk {
     pub offset: Offset,
 }
 
+impl Walk {
+    /// An instant in the walk's local time.
+    pub fn local(&self, at: i64, format: &str) -> String {
+        Timestamp::from_millisecond(at)
+            .map(|at| self.offset.to_datetime(at).strftime(format).to_string())
+            .unwrap_or_default()
+    }
+
+    /// When it was, in its local time.
+    pub fn when(&self) -> String {
+        let start = self.local(self.start, "%-d %b %Y %H:%M");
+        format!("{start} to {}", self.local(self.end, "%H:%M"))
+    }
+}
+
 #[derive(Clone)]
 pub struct Photo {
     pub wall: DateTime,
@@ -66,10 +81,36 @@ pub struct Options {
 }
 
 pub struct Outcome {
-    /// Each photo's place, by its position in what was asked about.
-    pub placed: Vec<(usize, Place)>,
-    pub summary: String,
+    pub placed: Vec<Placed>,
+    /// How many photos that have their place already were taken on each walk
+    /// that was read, by the walk's position.
+    pub settled: BTreeMap<usize, usize>,
+    /// How many photos have no place because their walk could not be read.
+    pub unread: usize,
+    /// How many photos were placed and on which walks, or why none was.
+    pub found: String,
+    /// How the clocks were read, and which walks could not be.
+    pub notes: Vec<String>,
     pub doubts: Vec<Doubt>,
+}
+
+impl Outcome {
+    /// For a front end that lists no photos.
+    pub fn summary(&self) -> String {
+        let notes = self.notes.iter().map(String::as_str);
+        let lines: Vec<_> = [self.found.as_str()].into_iter().chain(notes).collect();
+        lines.join("\n")
+    }
+}
+
+/// A photo and where it was taken.
+pub struct Placed {
+    /// Its position in what was asked about.
+    pub photo: usize,
+    pub place: Place,
+    /// The position of the walk it is on.
+    pub walk: usize,
+    pub at: i64,
 }
 
 /// A camera whose photos leave its clock open. Its places are only a guess.
@@ -244,44 +285,57 @@ pub fn place<E: Display>(
     mut track: impl FnMut(usize) -> Result<Track, E>,
 ) -> Result<Outcome, E> {
     let readings = options.readings(photos, walks);
-    let wanted: Vec<(usize, &Clock)> = readings
+    let clocks: Vec<(usize, &Clock)> = readings
         .iter()
         .flat_map(|reading| reading.photos.iter().map(|i| (*i, &reading.clock)))
-        .filter(|(i, _)| !photos[*i].settled)
         .collect();
-    let mut best: Vec<Option<(Place, i64, usize)>> = vec![None; photos.len()];
+    let wanted = clocks.iter().filter(|(i, _)| !photos[*i].settled).count();
+    // The walk, the place, the moment and how far off the evidence is.
+    let mut best: Vec<Option<(usize, Place, i64, i64)>> = vec![None; photos.len()];
     let mut failures = Vec::new();
+    let mut unread = BTreeSet::new();
     for (index, walk) in walks.iter().enumerate() {
-        let on: Vec<_> = wanted
+        let on: Vec<_> = clocks
             .iter()
             .filter(|(i, clock)| options.during(clock, &photos[*i], walk))
             .collect();
-        if on.is_empty() {
+        if on.iter().all(|(i, _)| photos[*i].settled) {
             continue;
         }
         let track = match track(index) {
             Ok(track) => track,
             Err(error) => {
                 failures.push(error);
+                unread.extend(on.iter().map(|(i, _)| *i).filter(|i| !photos[*i].settled));
                 continue;
             }
         };
         for (i, clock) in on {
             if let Some(at) = options.instant(clock, &photos[*i], walk)
                 && let Some((place, away)) = track.at(at, options.slack_ms)
-                && best[*i].is_none_or(|(_, nearest, _)| away < nearest)
+                && best[*i].is_none_or(|(.., nearest)| away < nearest)
             {
-                best[*i] = Some((place, away, index));
+                best[*i] = Some((index, place, at, away));
             }
         }
     }
 
-    let mut on_walk = BTreeMap::<usize, usize>::new();
+    unread.retain(|i| best[*i].is_none());
     let mut placed = Vec::new();
+    let mut settled = BTreeMap::new();
     for (photo, best) in best.into_iter().enumerate() {
-        if let Some((place, _, walk)) = best {
-            *on_walk.entry(walk).or_default() += 1;
-            placed.push((photo, place));
+        let Some((walk, place, at, _)) = best else {
+            continue;
+        };
+        if photos[photo].settled {
+            *settled.entry(walk).or_default() += 1;
+        } else {
+            placed.push(Placed {
+                photo,
+                place,
+                walk,
+                at,
+            });
         }
     }
     let failed = failures.len();
@@ -292,13 +346,14 @@ pub fn place<E: Display>(
         return Err(reason);
     }
     let known = photos.iter().any(|photo| photo.settled) && readings.iter().any(|r| r.fits > 0);
-    let mut summary = if !placed.is_empty() {
-        found(wanted.len(), placed.len(), &on_walk, walks)
+    let found = if !placed.is_empty() {
+        found(wanted, &placed, unread.len(), walks)
     } else if known {
         "No photo without a location was taken during a walk.".into()
     } else {
         nothing(photos, walks, &readings)
     };
+    let mut notes = Vec::new();
     if known || !placed.is_empty() {
         let mut alike: Vec<Vec<&Reading>> = Vec::new();
         for reading in &readings {
@@ -311,23 +366,24 @@ pub fn place<E: Display>(
             }
         }
         for group in &alike {
-            let _ = write!(summary, "\n{}", read_as(group, alike.len() == 1, options));
+            notes.push(read_as(group, alike.len() == 1, options));
         }
     }
     if let Some(reason) = reason {
-        let _ = write!(
-            summary,
-            "\n{} could not be read, so any photos there were left out: {reason}. Go ahead, then run it again for the rest.",
+        notes.push(format!(
+            "{} could not be read, so any photos there were left out: {reason}. Run it again later for those.",
             count(failed, "walk")
-        );
+        ));
     }
     let doubts = readings
         .into_iter()
         .filter(|reading| reading.doubted)
         .filter_map(|reading| {
-            let its =
-                |(photo, _): &(usize, Place)| reading.photos.contains(photo).then_some(*photo);
-            let photos: Vec<_> = placed.iter().filter_map(its).collect();
+            let photos: Vec<_> = placed
+                .iter()
+                .map(|placed| placed.photo)
+                .filter(|photo| reading.photos.contains(photo))
+                .collect();
             let rivals = reading.rivals.iter().map(|(rival, _)| rival);
             let ways = [&reading.clock].into_iter().chain(rivals);
             (!photos.is_empty()).then(|| Doubt {
@@ -339,18 +395,27 @@ pub fn place<E: Display>(
         .collect();
     Ok(Outcome {
         placed,
-        summary,
+        settled,
+        unread: unread.len(),
+        found,
+        notes,
         doubts,
     })
 }
 
-fn found(photos: usize, placed: usize, on_walk: &BTreeMap<usize, usize>, walks: &[Walk]) -> String {
-    let mut text = format!("{placed} of {} can be placed:", count(photos, "photo"));
-    for (walk, photos) in on_walk {
-        let walk = &walks[*walk];
-        let _ = write!(text, "\n  {}, {}: {photos}", walk.name, local(walk));
+fn found(wanted: usize, placed: &[Placed], unread: usize, walks: &[Walk]) -> String {
+    let mut text = format!(
+        "{} of {} can be placed:",
+        placed.len(),
+        count(wanted, "photo")
+    );
+    for (index, walk) in walks.iter().enumerate() {
+        let on = placed.iter().filter(|placed| placed.walk == index).count();
+        if on > 0 {
+            let _ = write!(text, "\n  {}, {}: {on}", walk.name, walk.when());
+        }
     }
-    if placed < photos {
+    if placed.len() + unread < wanted {
         text.push_str("\nThe rest were taken where no walk was being recorded.");
     }
     text
@@ -423,7 +488,7 @@ fn nothing(photos: &[Photo], walks: &[Walk], readings: &[Reading]) -> String {
         text.push_str("\nThe nearest walks, in their local time:");
     }
     for (_, walk) in near.iter().take(NEAR) {
-        let _ = write!(text, "\n  {}, {}", walk.name, local(walk));
+        let _ = write!(text, "\n  {}, {}", walk.name, walk.when());
     }
     text
 }
@@ -434,19 +499,6 @@ fn count(number: usize, what: &str) -> String {
 
 fn stamp(at: i64) -> Option<Timestamp> {
     Timestamp::from_millisecond(at).ok()
-}
-
-fn local(walk: &Walk) -> String {
-    let show = |at, format| {
-        stamp(at)
-            .map(|at| walk.offset.to_datetime(at).strftime(format).to_string())
-            .unwrap_or_default()
-    };
-    format!(
-        "{} to {}",
-        show(walk.start, "%-d %b %Y %H:%M"),
-        show(walk.end, "%H:%M")
-    )
 }
 
 #[cfg(test)]
@@ -521,7 +573,7 @@ mod tests {
     }
 
     fn minutes(outcome: &Outcome) -> Vec<i64> {
-        let minute = |(_, place): &(usize, Place)| ((place.latitude - 30.0) * 1000.0).round();
+        let minute = |placed: &Placed| ((placed.place.latitude - 30.0) * 1000.0).round();
         outcome.placed.iter().map(|p| minute(p) as i64).collect()
     }
 
@@ -535,7 +587,7 @@ mod tests {
         let photos = photos(&["2026-12-15T09:52:00", "2026-12-15T10:42:00"]);
         let outcome = run(&photos, &cairo(), &london());
         assert_eq!(minutes(&outcome), [10, 60]);
-        assert!(outcome.summary.contains("the walk's local time"));
+        assert!(outcome.summary().contains("the walk's local time"));
     }
 
     #[test]
@@ -543,7 +595,7 @@ mod tests {
         let photos = photos(&["2026-12-15T07:52:00", "2026-12-15T08:42:00"]);
         let outcome = run(&photos, &cairo(), &london());
         assert_eq!(minutes(&outcome), [10, 60]);
-        assert!(outcome.summary.contains("home's time zone"));
+        assert!(outcome.summary().contains("home's time zone"));
     }
 
     #[test]
@@ -564,14 +616,14 @@ mod tests {
         ]);
         let outcome = run(&photos, &walks, &london());
         assert_eq!(minutes(&outcome), [30]);
-        assert!(outcome.summary.contains("1 of 4 photos"));
+        assert!(outcome.summary().contains("1 of 4 photos"));
     }
 
     #[test]
     fn a_clock_that_could_be_either_says_so() {
         let walks = [walk("2026-12-15T06:00:00Z", 360, 2)];
         let outcome = run(&photos(&["2026-12-15T09:00:00"]), &walks, &london());
-        assert!(outcome.summary.contains("It could also be"));
+        assert!(outcome.summary().contains("It could also be"));
         assert_eq!(doubts(&outcome), [["--clock walk", "--clock home"]]);
     }
 
@@ -589,7 +641,7 @@ mod tests {
         let outcome = run(&photos, &walks, &london());
         assert!(
             outcome
-                .summary
+                .summary()
                 .contains("It could also be the walk's local time, which fits 3 photos")
         );
     }
@@ -604,7 +656,7 @@ mod tests {
         let photos = photos(&["2026-12-15T13:24:00"]);
         let outcome = run(&photos, &cairo(), &options);
         assert_eq!(minutes(&outcome), [10]);
-        assert!(outcome.summary.contains("UTC+05:30, 2m fast."));
+        assert!(outcome.summary().contains("UTC+05:30, 2m fast."));
     }
 
     #[test]
@@ -613,9 +665,9 @@ mod tests {
         let outcome = run(&photos, &cairo(), &london());
         assert!(outcome.placed.is_empty());
         assert!(
-            outcome.summary.contains("15 Dec 2026 09:42 to 10:56"),
+            outcome.summary().contains("15 Dec 2026 09:42 to 10:56"),
             "{}",
-            outcome.summary
+            outcome.summary()
         );
     }
 
@@ -648,10 +700,10 @@ mod tests {
         let outcome = run(&photos, &walks, &london());
         assert!(
             outcome
-                .summary
+                .summary()
                 .contains("before the clocks last changed, UTC+00, which fits 2 photos"),
             "{}",
-            outcome.summary
+            outcome.summary()
         );
         assert_eq!(doubts(&outcome), [["--clock walk", "--clock +00:00"]]);
     }
@@ -686,11 +738,31 @@ mod tests {
         assert!(outcome.placed.is_empty());
         assert!(
             outcome
-                .summary
+                .summary()
                 .starts_with("No photo without a location was taken during a walk.\nCamera clock read as the walk's local time."),
             "{}",
-            outcome.summary
+            outcome.summary()
         );
+    }
+
+    #[test]
+    fn photos_placed_before_count_towards_a_walk_and_cost_no_request() {
+        let [second] = cairo();
+        let walks = [walk("2026-12-14T07:42:00Z", 74, 2), second];
+        let mut taken = photos(&[
+            "2026-12-14T09:52:00",
+            "2026-12-15T09:52:00",
+            "2026-12-15T10:02:00",
+        ]);
+        taken[0].settled = true;
+        taken[1].settled = true;
+        let outcome = place(&taken, &walks, &london(), |walk| match walk {
+            0 => Err("read a walk with no photo to place"),
+            _ => Ok(points(&walks[walk])),
+        })
+        .expect("place");
+        assert_eq!(minutes(&outcome), [20]);
+        assert_eq!(outcome.settled, BTreeMap::from([(1, 1)]));
     }
 
     #[test]
@@ -707,10 +779,10 @@ mod tests {
         assert_eq!(minutes(&outcome), [10, 10, 20]);
         assert!(
             outcome
-                .summary
+                .summary()
                 .contains("Clock of Phone read as the walk's local time.\nClock of X-T4 read as home's time zone."),
             "{}",
-            outcome.summary
+            outcome.summary()
         );
     }
 
@@ -818,10 +890,10 @@ mod tests {
         let outcome = run(&photos, &walks, &london());
         assert!(
             outcome
-                .summary
+                .summary()
                 .contains("It could also be the walk's local time, which fits 1 photo"),
             "{}",
-            outcome.summary
+            outcome.summary()
         );
     }
 
@@ -873,11 +945,11 @@ mod tests {
         let outcome = place(&photos, &walks, &london(), read(0)).expect("the other");
         assert_eq!(minutes(&outcome), [10]);
         assert!(
-            outcome.summary.contains("1 walk could not be read"),
+            outcome.unread == 1 && outcome.summary().contains("1 walk could not be read"),
             "{}",
-            outcome.summary
+            outcome.summary()
         );
-        assert!(outcome.summary.contains("no signal"));
+        assert!(outcome.summary().contains("no signal"));
         assert_eq!(
             place(&photos, &walks, &london(), read(1)).err(),
             Some("no signal")
@@ -890,6 +962,6 @@ mod tests {
         photos[0].offset = Offset::from_seconds(-5 * 3600).ok();
         let outcome = run(&photos, &cairo(), &london());
         assert_eq!(minutes(&outcome), [10]);
-        assert!(outcome.summary.contains("the camera recorded"));
+        assert!(outcome.summary().contains("the camera recorded"));
     }
 }
