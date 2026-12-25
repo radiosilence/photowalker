@@ -4,14 +4,21 @@
 
 use std::{path::Path, time::Duration};
 
-use anstyle::{AnsiColor, Style};
+use anstyle::{AnsiColor, RgbColor, Style};
 use indicatif::{ProgressBar, ProgressFinish, ProgressStyle};
 use photowalker_core::track::Place;
 use url::Url;
 
+// The terminal's own palette, so that they suit its theme.
 pub const STRONG: Style = Style::new().bold();
+pub const WALK: Style = AnsiColor::Magenta.on_default().bold();
+pub const PHOTO: Style = AnsiColor::Cyan.on_default();
+pub const PLACED: Style = AnsiColor::Green.on_default();
+pub const KEPT: Style = AnsiColor::Blue.on_default();
+/// The orange Strava asks for on a link to it.
+pub const STRAVA: Style = RgbColor(0xfc, 0x52, 0x00).on_default().underline();
 pub const QUIET: Style = Style::new().dimmed();
-pub const LINK: Style = Style::new().underline();
+pub const PLACE: Style = AnsiColor::Green.on_default().underline();
 pub const DOUBT: Style = AnsiColor::Yellow.on_default();
 pub const WRONG: Style = AnsiColor::Red.on_default();
 
@@ -26,7 +33,7 @@ pub fn working(what: &'static str) -> ProgressBar {
 
 /// The same, with how many of `many` are done.
 pub fn counting(what: &'static str, many: usize) -> ProgressBar {
-    let style = ProgressStyle::with_template("{spinner} {msg}: {pos} of {len}");
+    let style = ProgressStyle::with_template("{spinner:.cyan} {msg}: {pos:.green} of {len}");
     let bar = working(what).with_style(style.expect("a template that parses"));
     bar.set_length(many as u64);
     bar
@@ -50,7 +57,7 @@ pub fn place(
     let map = format!(
         "https://www.openstreetmap.org/?mlat={latitude:.6}&mlon={longitude:.6}#map=18/{latitude:.6}/{longitude:.6}"
     );
-    format!("{LINK}{}{LINK:#}", link(&text, &map))
+    format!("{PLACE}{}{PLACE:#}", link(&text, &map))
 }
 
 /// A photo's name, padded to `width`, that opens the photo.
@@ -58,8 +65,8 @@ pub fn photo(name: &str, path: &Path, width: usize) -> String {
     let padding = " ".repeat(width.saturating_sub(name.chars().count()));
     let file = std::path::absolute(path).ok();
     match file.and_then(|file| Url::from_file_path(file).ok()) {
-        Some(file) => link(name, file.as_str()) + &padding,
-        None => name.to_owned() + &padding,
+        Some(file) => format!("{PHOTO}{}{PHOTO:#}{padding}", link(name, file.as_str())),
+        None => format!("{PHOTO}{name}{PHOTO:#}{padding}"),
     }
 }
 

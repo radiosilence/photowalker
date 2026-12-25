@@ -638,12 +638,12 @@ fn tag_links_to_the_walk_and_the_map_and_counts_every_photo_on_the_walk() {
     // The walk's own name has a tab in it.
     for part in [
         "Morning Walk",
-        "View on Strava: \x1b[4mhttps://www.strava.com/activities/7",
+        "https://www.strava.com/activities/7\x1b[0m",
         "\x1b]8;;file://",
         "\x1b]8;;https://www.openstreetmap.org/?mlat=30.000500&mlon=31.000000#map=18/30.000500/31.000000\x1b\\30.00050, 31.00000",
         "and 1 that already had a location",
-        "    1  placed",
-        "    1  already had a location",
+        "    1\x1b[0m  placed",
+        "    1\x1b[0m  already had a location",
     ] {
         assert!(shown.contains(part), "{part:?} is not in {shown:?}");
     }
