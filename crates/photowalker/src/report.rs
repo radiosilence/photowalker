@@ -27,10 +27,9 @@ pub fn working(what: &'static str) -> ProgressBar {
 /// The same, with how many of `many` are done.
 pub fn counting(what: &'static str, many: usize) -> ProgressBar {
     let style = ProgressStyle::with_template("{spinner} {msg}: {pos} of {len}");
-    working(what)
-        .with_style(style.expect("a template that parses"))
-        .with_position(0)
-        .with_length(many as u64)
+    let bar = working(what).with_style(style.expect("a template that parses"));
+    bar.set_length(many as u64);
+    bar
 }
 
 /// Text that opens an address, in a terminal that knows how. Others show the
