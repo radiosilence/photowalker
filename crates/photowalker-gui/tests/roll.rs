@@ -62,7 +62,6 @@ fn found(roll: &Roll) -> bool {
 /// The folder opened, and its photos placed by the walk in it.
 fn open(cx: &mut TestAppContext, folder: &Path) -> Entity<Roll> {
     furnish(folder);
-    cx.executor().allow_parking();
     let roll = cx.update(|cx| {
         cx.set_global(Prefs {
             home: Some("Europe/London".into()),
