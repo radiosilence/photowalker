@@ -4724,7 +4724,7 @@ dependencies = [
 
 [[package]]
 name = "photowalker"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anstream",
  "anstyle",
@@ -4762,7 +4762,7 @@ dependencies = [
 
 [[package]]
 name = "photowalker-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "fitparser",
  "jiff",
@@ -4774,7 +4774,7 @@ dependencies = [
 
 [[package]]
 name = "photowalker-gui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "futures",

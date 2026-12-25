@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+### Added
+
+- **An app for macOS and Linux.** It opens a folder, photos or a camera's card, shows every photo under the walk it was taken on with a small map of where, and writes the places of those that are ticked. It has a setup that can be skipped, each camera's clock beside the time it was on the walk, and what else the command's options do. It updates itself, and comes as a notarised DMG, an AppImage and a `.deb`.
+
+### Internal
+
+- **The app's test of the list of disks compiles on Linux.** Clippy refused it there, and no other system compiles it.
+
 ## 0.1.1
 
 ### Changed
