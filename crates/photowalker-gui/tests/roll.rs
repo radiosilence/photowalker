@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{AppContext, Entity, TestAppContext};
+use gpui::{AppContext, Entity, TestAppContext, TestBackgroundExecutorExt};
 use photowalker::files;
 use photowalker_gui::{
     account::Account,
@@ -62,6 +62,8 @@ fn found(roll: &Roll) -> bool {
 /// The folder opened, and its photos placed by the walk in it.
 fn open(cx: &mut TestAppContext, folder: &Path) -> Entity<Roll> {
     furnish(folder);
+    // The work is done on threads of its own, which wake the test's.
+    cx.executor().allow_parking();
     let roll = cx.update(|cx| {
         cx.set_global(Prefs {
             home: Some("Europe/London".into()),
