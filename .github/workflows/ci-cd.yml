@@ -633,9 +633,9 @@ jobs:
       - run: |
           newest=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '
             .[] | select((.draft or .prerelease | not) and (.tag_name | startswith("v")))
-            | select([.assets[] | select(.state == "uploaded").name] | contains(["Photowalker.dmg", "photowalker.lrplugin.zip"]))
+            | select([.assets[] | select(.state == "uploaded").name] | contains(["Photowalker.dmg", "photowalker.lrplugin.zip", "photowalker-macos.tar.gz"]))
             | .tag_name' | sort -V | tail -1)
-          gh release edit "${newest:?no release has both the app and the plug-in}" --latest
+          gh release edit "${newest:?no release has all of a Mac's files}" --latest
 
   # The app's build from main: one prerelease, tagged `main-build` and titled
   # with the build's version, whose files each build replaces. The app installs
