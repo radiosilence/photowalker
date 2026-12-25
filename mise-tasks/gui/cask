@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+#MISE description="Write the app's Homebrew cask for a release"
+#MISE hide=true
+#USAGE arg "<tap>" help="A checkout of radiosilence/homebrew-tap"
+#USAGE arg "<version>" help="The release"
+#USAGE arg "<sha256>" help="The release's DMG"
+set -euo pipefail
+tap=${usage_tap:-${1:?a checkout of the tap}}
+version=${usage_version:-${2:?the release}}
+sha=${usage_sha256:-${3:?the sha256 of the DMG}}
+mkdir -p "$tap/Casks"
+cat > "$tap/Casks/photowalker.rb" <<CASK
+cask "photowalker" do
+  version "$version"
+  sha256 "$sha"
+
+  url "https://github.com/radiosilence/photowalker/releases/download/v#{version}/Photowalker.dmg"
+  name "photowalker"
+  desc "Geotags photos from walks on Strava or in GPX, TCX and FIT files"
+  homepage "https://github.com/radiosilence/photowalker"
+
+  # The app replaces itself with each release, so \`brew upgrade\` leaves it
+  # alone unless asked with --greedy.
+  auto_updates true
+  depends_on arch: :arm64
+  depends_on macos: :tahoe
+
+  app "photowalker.app"
+
+  uninstall quit: "cc.blit.photowalker"
+
+  # What is the app's alone: the sign-in to Strava beside it in
+  # ~/.config/photowalker is shared with the command and the plug-in, and stays.
+  zap trash: [
+    "~/.cache/photowalker-app",
+    "~/.config/photowalker/app.json",
+    "~/.config/photowalker/last-version",
+    "~/.config/photowalker/update-failure",
+    "~/Library/Preferences/cc.blit.photowalker.plist",
+  ]
+end
+CASK
+echo "$tap/Casks/photowalker.rb"
