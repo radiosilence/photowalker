@@ -117,7 +117,7 @@ impl Tag {
             for doubt in &outcome.doubts {
                 let about = about(doubt, several);
                 if self.dry_run {
-                    notes.push(about);
+                    notes.push((DOUBT, about));
                 } else {
                     problems.push(about);
                 }
@@ -164,7 +164,7 @@ impl Tag {
             } else {
                 list(&matched, &files, &fates);
             }
-            notes.splice(0..0, outcome.notes.iter().map(|note| plain(note)));
+            notes.splice(0..0, outcome.notes.iter().map(|note| (QUIET, plain(note))));
         }
         if !paths.is_empty() {
             let total = paths.len();
@@ -203,10 +203,13 @@ impl Tag {
             }
         }
         if self.dry_run {
-            notes.push("This was a dry run, so nothing was written.".into());
+            notes.push((QUIET, "This was a dry run, so nothing was written.".into()));
         }
         if !notes.is_empty() {
-            println!("\n{QUIET}{}{QUIET:#}", notes.join("\n"));
+            println!();
+        }
+        for (style, note) in notes {
+            println!("{style}{note}{style:#}");
         }
         if paths.is_empty() {
             println!("No photos there.");
