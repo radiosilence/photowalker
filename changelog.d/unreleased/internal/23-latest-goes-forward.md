@@ -1,0 +1,1 @@
+- **The latest release is the newest one that has everything.** A release whose Mac app waited long enough for a Mac could finish after the next one and take its place.
