@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+### Changed
+
+- **`photowalker tag` uses colour to tell things apart.** Walks, photos and places each have one, and in the count of photos green was placed, blue already had a location, yellow is in doubt and red failed. They come from the terminal's theme, apart from the orange of a link to Strava.
+
 ## 0.2.0
 
 ### Added
