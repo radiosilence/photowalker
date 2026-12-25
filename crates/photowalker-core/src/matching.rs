@@ -177,7 +177,7 @@ impl Options {
             .is_some_and(|at| (walk.start - self.slack_ms..=walk.end + self.slack_ms).contains(&at))
     }
 
-    /// Reads the clock of each camera with a photo to place, from all of its
+    /// Reads the clock of each camera, from all of its
     /// photos and no other's: a phone moves to local time by itself, and says
     /// nothing about the camera beside it.
     fn readings(&self, photos: &[Photo], walks: &[Walk]) -> Vec<Reading> {
@@ -187,7 +187,6 @@ impl Options {
         }
         cameras
             .into_iter()
-            .filter(|(_, taken)| taken.iter().any(|i| !photos[*i].settled))
             .map(|(camera, taken)| self.reading(camera.clone(), taken, photos, walks))
             .collect()
     }
@@ -284,9 +283,15 @@ pub fn place<E: Display>(
     options: &Options,
     mut track: impl FnMut(usize) -> Result<Track, E>,
 ) -> Result<Outcome, E> {
-    let readings = options.readings(photos, walks);
+    // A camera with nothing to place only adds to the count of photos on a
+    // walk: how its clock was read is no concern of the user's.
+    let (readings, others): (Vec<_>, Vec<_>) = options
+        .readings(photos, walks)
+        .into_iter()
+        .partition(|reading| reading.photos.iter().any(|i| !photos[*i].settled));
     let clocks: Vec<(usize, &Clock)> = readings
         .iter()
+        .chain(&others)
         .flat_map(|reading| reading.photos.iter().map(|i| (*i, &reading.clock)))
         .collect();
     let wanted = clocks.iter().filter(|(i, _)| !photos[*i].settled).count();
@@ -756,6 +761,7 @@ mod tests {
         ]);
         taken[0].settled = true;
         taken[1].settled = true;
+        taken[1].camera = Some("Phone".into());
         let outcome = place(&taken, &walks, &london(), |walk| match walk {
             0 => Err("read a walk with no photo to place"),
             _ => Ok(points(&walks[walk])),
@@ -763,6 +769,7 @@ mod tests {
         .expect("place");
         assert_eq!(minutes(&outcome), [20]);
         assert_eq!(outcome.settled, BTreeMap::from([(1, 1)]));
+        assert!(!outcome.summary().contains("Phone"));
     }
 
     #[test]
