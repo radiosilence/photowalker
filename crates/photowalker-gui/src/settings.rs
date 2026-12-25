@@ -89,10 +89,11 @@ mod tests {
                 ..Prefs::default()
             });
         });
-        let (settings, cx) = cx.add_window_view(|window, cx| {
+        let (settings, mut cx) = cx.add_window_view(|window, cx| {
             let account = cx.new(|_| Account::default());
             Settings::new(account, window, cx)
         });
+        let cx = &mut cx;
         // As the setup does, but for saving it.
         cx.update(|_, cx| cx.global_mut::<Prefs>().home = Some("Africa/Cairo".into()));
         settings.update(cx, |settings, cx| {

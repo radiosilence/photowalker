@@ -578,12 +578,13 @@ mod tests {
                 ..Prefs::default()
             });
         });
-        let (options, cx) = cx.add_window_view(|window, cx| {
+        let (options, mut cx) = cx.add_window_view(|window, cx| {
             let account = cx.new(|_| Account::default());
             let roll = cx.new(|cx| Roll::new(account.clone(), cx));
             let thumbs = thumbs(cx);
             Options::new(roll, account, thumbs, window, cx)
         });
+        let cx = &mut cx;
         let camera = Some("X-T5".to_owned());
         let zone = options.update_in(cx, |options, window, cx| {
             let fields = Fields::new(camera.clone(), window, cx);
