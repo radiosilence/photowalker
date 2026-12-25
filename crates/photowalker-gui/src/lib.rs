@@ -28,7 +28,7 @@ use futures::{StreamExt, channel::mpsc};
 use koan_kit::{
     app::*,
     components::{MainWindow, ToolbarMetrics},
-    menu_bar::MenuBar,
+    menu_bar::{MenuBar, Quit},
     // The app starts before there is a window for the kit to be about.
     raw::{application, px, size},
     theme,
@@ -55,17 +55,31 @@ pub fn run() {
         theme::init(cx);
         cx.set_global(Prefs::load());
         cx.set_quit_mode(QuitMode::LastWindowClosed);
+        // Before the pages, one of which shows how a download goes.
+        update::init(entered, cx);
         MenuBar::new("photowalker")
             .version(update::VERSION)
             .updates()
             .settings()
             .install(cx);
+        // In place of the kit's own answer, which quits at once. The window is
+        // held while the action is, so it is asked after.
+        cx.on_action(|_: &Quit, cx| cx.defer(quit));
         let opening = MainWindow::new("photowalker", ID)
             .size(1100.0, 780.0)
             .min(size(px(360.0), px(480.0)))
             .buttons_at(ToolbarMetrics::WINDOW_BUTTONS_ORIGIN)
             .open(cx, |window, cx| {
                 let shell = cx.new(|cx| Shell::new(window, cx));
+                cx.set_global(update::MainWindow {
+                    window: window.window_handle(),
+                    shell: shell.downgrade(),
+                });
+                let closing = shell.downgrade();
+                window.on_window_should_close(cx, move |window, cx| {
+                    let may = closing.update(cx, |shell, cx| shell.may_leave(window, cx));
+                    may.unwrap_or(true)
+                });
                 let settings = shell.downgrade();
                 cx.on_action(move |_: &koan_kit::menu_bar::Settings, cx| {
                     settings
@@ -88,11 +102,7 @@ pub fn run() {
                 shell
             });
         cx.spawn(async move |cx| match opening.await {
-            Ok(window) => cx.update(|cx| {
-                cx.set_global(update::MainWindow(window));
-                update::init(entered, cx);
-                cx.activate(true);
-            }),
+            Ok(_) => cx.update(|cx| cx.activate(true)),
             Err(error) => {
                 eprintln!("photowalker's window did not open: {error:#}");
                 cx.update(|cx| cx.quit());
@@ -100,6 +110,21 @@ pub fn run() {
         })
         .detach();
     });
+}
+
+fn quit(cx: &mut App) {
+    let main = cx.try_global::<update::MainWindow>();
+    let main = main.map(|main| (main.window, main.shell.clone()));
+    let asked = main.and_then(|(window, shell)| {
+        let ask = |window: &mut Window, cx: &mut App| {
+            let may = shell.update(cx, |shell, cx| shell.may_leave(window, cx));
+            may.ok()
+        };
+        window.update(cx, |_, window, cx| ask(window, cx)).ok()?
+    });
+    if asked.unwrap_or(true) {
+        cx.quit();
+    }
 }
 
 /// The file a `file:` link names.

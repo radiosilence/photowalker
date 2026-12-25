@@ -102,6 +102,7 @@ impl Photos {
         self.last = None;
         self.list.scroll_to_top();
         self.thumbs.update(cx, |thumbs, cx| thumbs.clear(cx));
+        self.options.update(cx, |options, cx| options.opened(cx));
         cx.notify();
     }
 
@@ -276,7 +277,7 @@ impl Photos {
                 let again = Button::new("again", ButtonKind::Bordered)
                     .label("Try again")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.roll.update(cx, |roll, cx| roll.look(cx));
+                        this.roll.update(cx, |roll, cx| roll.look_again(cx));
                     }));
                 stack = stack
                     .child(form_note(error.clone(), Icon::Warning, Tone::Bad, look))
@@ -580,6 +581,15 @@ impl Tiles {
                     });
                 });
             });
+        // A watch may have synced since, or a walk been put right.
+        let missing = matches!(shown.kind, Kind::Away | Kind::Unread) && !roll.by_files;
+        let again = missing.then(|| {
+            let roll = self.roll.clone();
+            Button::new(("again", group), ButtonKind::Text)
+                .label("Ask Strava again")
+                .disabled(self.roll.read(cx).is_writing() || self.roll.read(cx).is_looking())
+                .on_click(move |_, _, cx| roll.update(cx, |roll, cx| roll.look_again(cx)))
+        });
         Stack::row()
             .w_full()
             .space(Space::M)
@@ -602,6 +612,7 @@ impl Tiles {
                         div().flex().child(link)
                     })),
             )
+            .children(again)
             .child(select)
             .into_any_element()
     }

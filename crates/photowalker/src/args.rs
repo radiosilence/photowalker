@@ -1,7 +1,7 @@
 //! What both commands that place photos can be told, and what they show while
 //! they do.
 
-use std::path::PathBuf;
+use std::{ops::ControlFlow, path::PathBuf};
 
 use anyhow::Result;
 use clap::Args;
@@ -73,6 +73,7 @@ impl Walks {
                     walk.when()
                 ));
             }
+            ControlFlow::Continue(())
         })
     }
 }

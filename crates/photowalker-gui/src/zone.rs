@@ -78,6 +78,23 @@ impl ZoneField {
         }
     }
 
+    pub fn chosen(&self) -> &str {
+        &self.chosen
+    }
+
+    /// Shows what was chosen somewhere else.
+    pub fn show(&mut self, chosen: String, window: &mut Window, cx: &mut Context<Self>) {
+        if *self.chosen == *chosen {
+            return;
+        }
+        self.refused = false;
+        self.chosen = chosen.into();
+        let value = self.chosen.clone();
+        self.field
+            .update(cx, |field, cx| field.set_value(value, window, cx));
+        cx.notify();
+    }
+
     fn typed(&self, cx: &App) -> String {
         self.field.read(cx).value().trim().to_owned()
     }
@@ -87,7 +104,12 @@ impl ZoneField {
             || !name.is_empty() && TimeZone::get(name).is_ok()
     }
 
-    fn choose(&mut self, choice: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn choose(
+        &mut self,
+        choice: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.notify();
         let Some(choice) = choice else {
             self.refused = true;
@@ -97,10 +119,7 @@ impl ZoneField {
         if *self.chosen == *choice {
             return;
         }
-        self.chosen = choice.clone().into();
-        let value = self.chosen.clone();
-        self.field
-            .update(cx, |field, cx| field.set_value(value, window, cx));
+        self.show(choice.clone(), window, cx);
         cx.emit(Chosen((!choice.is_empty()).then_some(choice)));
     }
 }

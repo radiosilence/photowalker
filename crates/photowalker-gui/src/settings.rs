@@ -25,7 +25,7 @@ impl Settings {
     pub fn new(account: Entity<Account>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let connect = cx.new(|cx| Connect::new(account, cx));
         let (zone, kept) = home_field(window, cx);
-        let mut subscriptions = vec![kept];
+        let mut subscriptions = Vec::from(kept);
         let fetched = koan_kit::update::fetch(cx);
         subscriptions.extend(fetched.map(|fetch| cx.observe(&fetch, |_, _, cx| cx.notify())));
         Self {
@@ -68,5 +68,35 @@ impl Render for Settings {
                 .gives()
                 .under_bar(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::prefs::Prefs;
+
+    #[gpui::test]
+    fn home_is_shown_as_it_was_last_chosen_wherever_that_was(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            koan_kit::theme::init(cx);
+            cx.set_global(Prefs {
+                home: Some("Europe/London".into()),
+                ..Prefs::default()
+            });
+        });
+        let (settings, cx) = cx.add_window_view(|window, cx| {
+            let account = cx.new(|_| Account::default());
+            Settings::new(account, window, cx)
+        });
+        // As the setup does, but for saving it.
+        cx.update(|_, cx| cx.global_mut::<Prefs>().home = Some("Africa/Cairo".into()));
+        settings.update(cx, |settings, cx| {
+            assert_eq!(settings.zone.read(cx).chosen(), "Africa/Cairo");
+        });
     }
 }

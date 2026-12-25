@@ -23,25 +23,34 @@ pub struct Welcome {
     account: Entity<Account>,
     connect: Entity<Connect>,
     zone: Entity<ZoneField>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 pub struct Finished;
 
 impl EventEmitter<Finished> for Welcome {}
 
-/// A field for home's time zone, which keeps what is chosen.
+/// A field for home's time zone, which keeps what is chosen, and shows what was
+/// chosen in the other: the setup and the settings have one each.
 pub fn home_field<V: 'static>(
     window: &mut Window,
     cx: &mut Context<V>,
-) -> (Entity<ZoneField>, Subscription) {
-    let known = cx.global::<Prefs>().home.clone();
-    let known = known.or_else(|| Some(home().iana_name()?.to_owned()));
-    let field = cx.new(|cx| ZoneField::new("home's time zone", false, known, window, cx));
+) -> (Entity<ZoneField>, [Subscription; 2]) {
+    let known = |cx: &App| {
+        let said = cx.global::<Prefs>().home.clone();
+        said.or_else(|| Some(home().iana_name()?.to_owned()))
+    };
+    let first = known(cx);
+    let field = cx.new(|cx| ZoneField::new("home's time zone", false, first, window, cx));
+    let shown = field.clone();
+    let moved = cx.observe_global_in::<Prefs>(window, move |_, window, cx| {
+        let known = known(cx).unwrap_or_default();
+        shown.update(cx, |field, cx| field.show(known, window, cx));
+    });
     let kept = cx.subscribe(&field, |_, _, Chosen(zone), cx| {
         Prefs::change(cx, |prefs| prefs.home = zone.clone());
     });
-    (field, kept)
+    (field, [kept, moved])
 }
 
 pub fn maps_toggle(cx: &App) -> Toggle {
@@ -56,14 +65,14 @@ pub const HOME: &str = "Used when a camera's clock was left at home's time on a 
 impl Welcome {
     pub fn new(account: Entity<Account>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let connect = cx.new(|cx| Connect::new(account.clone(), cx));
-        let (zone, kept) = home_field(window, cx);
+        let (zone, [kept, moved]) = home_field(window, cx);
         let observed = cx.observe(&account, |_, _, cx| cx.notify());
         Self {
             step: 0,
             account,
             connect,
             zone,
-            _subscriptions: [kept, observed],
+            _subscriptions: [kept, moved, observed],
         }
     }
 

@@ -59,6 +59,20 @@ pub struct Options {
     _subscriptions: Vec<Subscription>,
 }
 
+/// A clock chosen from those offered.
+enum Pick {
+    /// None is to work it out.
+    Clock(Option<Clock>),
+    /// One in the zone the field for it has, and worked out while that is
+    /// empty.
+    Elsewhere,
+}
+
+/// The clock set to a zone, by its name or as an offset.
+fn zoned(name: &str) -> Option<Clock> {
+    Clock::parse(name).ok().flatten()
+}
+
 /// What is typed about one camera's clock.
 struct Fields {
     zone: Entity<ZoneField>,
@@ -92,13 +106,16 @@ impl Options {
         }
     }
 
+    /// Another roll has been opened, and what was typed about the last one's
+    /// cameras is not so of its own.
+    pub fn opened(&mut self, cx: &mut Context<Self>) {
+        self.cameras.clear();
+        cx.notify();
+    }
+
     /// Keeps fields for the cameras there are.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let roll = self.roll.read(cx);
-        if !roll.is_open() {
-            self.cameras.clear();
-            return;
-        }
         let cameras: Vec<_> = roll.readings().iter().map(|r| r.camera.clone()).collect();
         for camera in cameras {
             self.cameras
@@ -110,6 +127,23 @@ impl Options {
     fn setting(&self, camera: &Camera, cx: &App) -> Setting {
         let matching = &self.roll.read(cx).matching;
         matching.cameras.get(camera).cloned().unwrap_or_default()
+    }
+
+    /// Takes one of the clocks offered. The field for a zone goes, or shows the
+    /// one gone by.
+    fn pick_clock(&mut self, camera: &Camera, pick: Pick, cx: &mut Context<Self>) {
+        let elsewhere = matches!(pick, Pick::Elsewhere);
+        let mut zone = None;
+        if let Some(fields) = self.cameras.get_mut(camera) {
+            fields.elsewhere = elsewhere;
+            zone = zoned(fields.zone.read(cx).chosen());
+        }
+        let clock = match pick {
+            Pick::Elsewhere => zone,
+            Pick::Clock(clock) => clock,
+        };
+        cx.notify();
+        self.set_clock(camera, clock, cx);
     }
 
     fn set_clock(&self, camera: &Camera, clock: Option<Clock>, cx: &mut Context<Self>) {
@@ -219,7 +253,8 @@ impl Options {
                 .child(
                     cards.on_change(cx.listener(move |this, chosen: &usize, _, cx| {
                         if let Some((way, _)) = ways.get(*chosen) {
-                            this.set_clock(&doubtful, Some(way.clone()), cx);
+                            let way = Pick::Clock(Some(way.clone()));
+                            this.pick_clock(&doubtful, way, cx);
                         }
                     })),
                 );
@@ -246,20 +281,14 @@ impl Options {
         let picker = Picker::new(("clock", index), names, Some(chosen))
             .named("what the clock was set to")
             .on_change(cx.listener(move |this, chosen: &usize, _, cx| {
-                let clock = match chosen {
-                    1 => Some(Clock::Camera),
-                    2 => Some(Clock::Walk(0)),
-                    3 => Some(Clock::Home),
-                    _ => None,
+                let pick = match chosen {
+                    1 => Pick::Clock(Some(Clock::Camera)),
+                    2 => Pick::Clock(Some(Clock::Walk(0))),
+                    3 => Pick::Clock(Some(Clock::Home)),
+                    4 => Pick::Elsewhere,
+                    _ => Pick::Clock(None),
                 };
-                if let Some(fields) = this.cameras.get_mut(&picker) {
-                    fields.elsewhere = *chosen == 4;
-                }
-                cx.notify();
-                // Nothing to go by until a zone is given.
-                if *chosen != 4 {
-                    this.set_clock(&picker, clock, cx);
-                }
+                this.pick_clock(&picker, pick, cx);
             }));
         stack = stack.child(named("the clock was set to", picker));
         if setting.clock.is_none() && reading.fits > 0 && !doubted {
@@ -290,12 +319,10 @@ impl Fields {
     fn new(camera: Camera, window: &mut Window, cx: &mut Context<Options>) -> Self {
         let zone = cx.new(|cx| ZoneField::new("the clock's time zone", true, None, window, cx));
         let fast = cx.new(|cx| FieldState::new(window, cx).placeholder("0s"));
-        let zoned = camera.clone();
-        let zoned = cx.subscribe(&zone, move |this, _, Chosen(name), cx| {
-            let clock = name
-                .as_deref()
-                .and_then(|name| Clock::parse(name).ok().flatten());
-            this.set_clock(&zoned, clock, cx);
+        let placed = camera.clone();
+        let placed = cx.subscribe(&zone, move |this, _, Chosen(name), cx| {
+            let clock = name.as_deref().and_then(zoned);
+            this.set_clock(&placed, clock, cx);
         });
         let timed = cx.subscribe(&fast, move |this, fast, event, cx| {
             if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -323,7 +350,7 @@ impl Fields {
             elsewhere: false,
             fast,
             refused: false,
-            _subscriptions: [zoned, timed],
+            _subscriptions: [placed, timed],
         }
     }
 }
@@ -377,8 +404,8 @@ fn sample(roll: &Roll, reading: &Reading, look: &Look, cx: &App) -> Option<AnyEl
             .min();
         (on, std::cmp::Reverse(away.unwrap_or(i64::MAX)))
     })?;
-    let (wall, offset) = photos.iter().min_by_key(|(wall, _)| {
-        let at = instant(reading, *wall, None, walk, &home).unwrap_or(i64::MAX);
+    let (wall, offset) = photos.iter().min_by_key(|(wall, offset)| {
+        let at = instant(reading, *wall, *offset, walk, &home).unwrap_or(i64::MAX);
         (!(walk.start..=walk.end).contains(&at), *wall)
     })?;
     let taken = instant(reading, *wall, *offset, walk, &home)?;
@@ -491,7 +518,6 @@ impl Render for Options {
             "Replace places photos have already",
             roll.replace,
         )
-        .disabled(roll.is_writing())
         .on_change(cx.listener(|this, on: &bool, _, cx| {
             let on = *on;
             this.roll
@@ -531,5 +557,56 @@ impl Render for OptionsSheet {
             .head(head)
             .child(self.0.clone());
         sheet::panel("options", &look).child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::{prefs::Prefs, thumbs::thumbs};
+
+    #[gpui::test]
+    fn the_clock_that_is_shown_is_the_one_gone_by(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            koan_kit::theme::init(cx);
+            cx.set_global(Prefs {
+                home: Some("Europe/London".into()),
+                ..Prefs::default()
+            });
+        });
+        let (options, cx) = cx.add_window_view(|window, cx| {
+            let account = cx.new(|_| Account::default());
+            let roll = cx.new(|cx| Roll::new(account.clone(), cx));
+            let thumbs = thumbs(cx);
+            Options::new(roll, account, thumbs, window, cx)
+        });
+        let camera = Some("X-T5".to_owned());
+        let zone = options.update_in(cx, |options, window, cx| {
+            let fields = Fields::new(camera.clone(), window, cx);
+            let zone = fields.zone.clone();
+            options.cameras.insert(camera.clone(), fields);
+            options.pick_clock(&camera, Pick::Elsewhere, cx);
+            zone
+        });
+        zone.update_in(cx, |zone, window, cx| {
+            zone.choose(Some("Africa/Cairo".into()), window, cx);
+        });
+        let cairo = zoned("Africa/Cairo");
+        assert!(cairo.is_some());
+        options.update(cx, |options, cx| {
+            assert_eq!(options.setting(&camera, cx).clock, cairo);
+            options.pick_clock(&camera, Pick::Clock(Some(Clock::Walk(0))), cx);
+            assert_eq!(options.setting(&camera, cx).clock, Some(Clock::Walk(0)));
+            assert!(!options.cameras[&camera].elsewhere);
+            // The field still has Cairo in it, so that is what it means.
+            options.pick_clock(&camera, Pick::Elsewhere, cx);
+            assert_eq!(options.setting(&camera, cx).clock, cairo);
+            options.opened(cx);
+            assert!(options.cameras.is_empty());
+        });
     }
 }

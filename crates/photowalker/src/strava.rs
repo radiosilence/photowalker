@@ -107,9 +107,12 @@ pub struct Streams {
 
 impl Strava {
     pub fn new() -> Result<Self> {
-        // Tests point this at a server of their own.
-        let test = std::env::var("PHOTOWALKER_STRAVA").ok();
-        let base = |real: &str, path: &str| match &test {
+        Self::at(std::env::var("PHOTOWALKER_STRAVA").ok().as_deref())
+    }
+
+    /// Tests point this at a server of their own; None is Strava's.
+    pub(crate) fn at(test: Option<&str>) -> Result<Self> {
+        let base = |real: &str, path: &str| match test {
             Some(url) => format!("{url}{path}"),
             None => real.to_owned(),
         };

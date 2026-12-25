@@ -9,10 +9,11 @@ use std::{
 
 use gpui::{AppContext, Entity, TestAppContext, TestBackgroundExecutorExt};
 use photowalker::files;
+use photowalker_core::matching::Setting;
 use photowalker_gui::{
     account::Account,
     prefs::Prefs,
-    roll::{Kind, Match, Phase, Roll, Writing},
+    roll::{Kind, Match, Phase, Roll, STRAVA, Writing},
 };
 
 mod common;
@@ -145,8 +146,16 @@ fn photos_that_are_ticked_and_on_the_walk_are_written_and_no_others(cx: &mut Tes
 fn what_changes_while_photos_are_written_is_gone_by_afterwards(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().expect("folder");
     let roll = open(cx, folder.path());
+    let camera = Some("X-T5".to_owned());
+    let fast = Setting {
+        fast_ms: 1000,
+        ..Setting::default()
+    };
     cx.update(|cx| {
-        roll.update(cx, |roll, cx| roll.tag(cx));
+        roll.update(cx, |roll, cx| {
+            roll.tag(cx);
+            roll.set_camera(camera.clone(), Some(fast.clone()), cx);
+        });
         cx.global_mut::<Prefs>().home = Some("Africa/Cairo".into());
     });
     // The run is told of only once it is over, and then looked past.
@@ -156,5 +165,40 @@ fn what_changes_while_photos_are_written_is_gone_by_afterwards(cx: &mut TestAppC
         assert_eq!(roll.tally().tagged, 6);
         assert!(roll.shots.iter().all(|shot| shot.writing == Writing::No));
         assert_eq!(roll.home(cx).iana_name(), Some("Africa/Cairo"));
+        assert_eq!(roll.matching.cameras.get(&camera), Some(&fast));
+    });
+}
+
+#[gpui::test]
+fn files_wait_for_nothing_strava_is_doing(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let _asking = STRAVA.lock();
+    open(cx, folder.path());
+}
+
+#[gpui::test]
+fn leave_to_replace_places_is_for_the_photos_it_was_given_for(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let roll = open(cx, folder.path());
+    let camera = Some("X-T5".to_owned());
+    let paths = vec![folder.path().to_owned()];
+    cx.update(|cx| {
+        roll.update(cx, |roll, cx| {
+            roll.set(cx, |roll| {
+                roll.replace = true;
+                let fast_ms = 3_600_000;
+                let fast = Setting {
+                    fast_ms,
+                    ..Setting::default()
+                };
+                roll.matching.cameras.insert(camera, fast);
+            });
+            roll.open(paths, cx);
+        });
+    });
+    until(cx, &roll, found);
+    cx.update(|cx| {
+        let roll = roll.read(cx);
+        assert!(!roll.replace && roll.matching.cameras.is_empty());
     });
 }

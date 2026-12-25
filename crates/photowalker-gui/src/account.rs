@@ -32,7 +32,8 @@ pub struct Account {
     pub state: State,
     pub problem: Option<SharedString>,
     stop: Option<Stop>,
-    /// What is under way. Dropping it leaves the work to end by itself.
+    /// What is under way. Dropping it leaves the work to end by itself. A
+    /// sign-in that was cancelled is heard out, in case it was too late to.
     doing: Option<Task<()>>,
 }
 
@@ -107,7 +108,9 @@ impl Account {
         self.doing = Some(cx.spawn(async move |this, cx| {
             while let Some(said) = told.next().await {
                 let heard = this.update(cx, |this, cx| {
+                    let cancelled = !matches!(this.state, State::Asking(_));
                     match said {
+                        Said::Page(_, stop) if cancelled => stop.stop(),
                         Said::Page(page, stop) => {
                             cx.open_url(&page);
                             this.stop = Some(stop);
@@ -121,6 +124,7 @@ impl Account {
                                     cx.emit(Changed);
                                     cx.activate(true);
                                 }
+                                _ if cancelled => {}
                                 Ok(None) => this.off(None),
                                 Err(error) => this.off(Some(format!("{error:#}"))),
                             }
@@ -141,7 +145,6 @@ impl Account {
             stop.stop();
         }
         if matches!(self.state, State::Asking(_)) {
-            self.doing = None;
             self.off(None);
             cx.notify();
         }

@@ -82,8 +82,17 @@ impl SignIn {
         self.stop.clone()
     }
 
-    /// Waits for the user, and saves the sign-in. None when it was stopped.
-    pub fn finish(mut self, strava: &Strava) -> Result<Option<Credentials>> {
+    /// Waits for the user, and saves the sign-in. None when it was stopped, and
+    /// then nothing is saved, even if Strava had allowed it already.
+    pub fn finish(self, strava: &Strava) -> Result<Option<Credentials>> {
+        self.finish_with(strava, Credentials::save)
+    }
+
+    fn finish_with(
+        mut self,
+        strava: &Strava,
+        save: impl FnOnce(&Credentials) -> Result<()>,
+    ) -> Result<Option<Credentials>> {
         let (mut browser, answer) = match self.answers.recv_timeout(PATIENCE) {
             Ok(Some(answer)) => answer,
             Ok(None) => return Ok(None),
@@ -92,18 +101,29 @@ impl SignIn {
         let app = self.app.take();
         let result = match answer {
             Ok(code) => strava.exchange(app, &code).and_then(|credentials| {
-                credentials.save()?;
-                Ok(credentials)
+                let mut since = std::iter::from_fn(|| self.answers.try_recv().ok());
+                if since.any(|said| said.is_none()) {
+                    // Dropped and not revoked, which could end the same
+                    // person's sign-in on another computer.
+                    return Ok(None);
+                }
+                save(&credentials)?;
+                Ok(Some(credentials))
             }),
             Err(refusal) => Err(anyhow::anyhow!("Strava did not allow it: {refusal}")),
         };
         // Said only now, so the page never claims a connection that then
         // failed. The browser may be gone, which changes nothing.
         let _ = match &result {
-            Ok(_) => reply(
+            Ok(Some(_)) => reply(
                 &mut browser,
                 "200 OK",
                 "Connected. You can close this page.",
+            ),
+            Ok(None) => reply(
+                &mut browser,
+                "200 OK",
+                "Cancelled in photowalker, so it is not connected. You can close this page.",
             ),
             Err(_) => reply(
                 &mut browser,
@@ -111,7 +131,7 @@ impl SignIn {
                 "That did not work. photowalker says why, where you started it.",
             ),
         };
-        result.map(Some)
+        result
     }
 }
 
@@ -227,7 +247,56 @@ fn random() -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::answer;
+    use super::*;
+
+    /// A sign-in whose browser has come back with a code, and a Strava that
+    /// takes it.
+    fn answered() -> (SignIn, Strava, TcpStream) {
+        let tokens = r#"{"access_token":"a","refresh_token":"r","expires_at":9999999999}"#;
+        let strava = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+        let url = format!("http://{}", strava.local_addr().expect("an address"));
+        thread::spawn(move || {
+            for mut stream in strava.incoming().flatten() {
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = reply(&mut stream, "200 OK", tokens);
+            }
+        });
+        let own = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+        let address = own.local_addr().expect("an address");
+        let browser = TcpStream::connect(address).expect("a browser");
+        let (stream, _) = own.accept().expect("a connection");
+        let (send, answers) = mpsc::channel();
+        send.send(Some((stream, Ok("code".into())))).expect("sent");
+        let sign_in = SignIn {
+            app: None,
+            page: Url::parse(&url).expect("a page"),
+            address,
+            done: Arc::default(),
+            answers,
+            stop: Stop(send),
+        };
+        (sign_in, Strava::at(Some(&url)).expect("strava"), browser)
+    }
+
+    #[test]
+    fn a_sign_in_stopped_after_strava_allowed_it_is_not_saved() {
+        let (sign_in, strava, mut browser) = answered();
+        sign_in.stopper().stop();
+        let saved = sign_in.finish_with(&strava, |_| panic!("it was saved"));
+        assert!(saved.expect("stopped").is_none());
+        let mut page = String::new();
+        browser.read_to_string(&mut page).expect("a page");
+        assert!(page.contains("not connected"), "{page}");
+
+        let (sign_in, strava, _browser) = answered();
+        let mut saves = 0;
+        let kept = sign_in.finish_with(&strava, |_| {
+            saves += 1;
+            Ok(())
+        });
+        assert_eq!(kept.expect("kept").expect("tokens").tokens.refresh, "r");
+        assert_eq!(saves, 1);
+    }
 
     #[test]
     fn only_a_request_with_this_sign_ins_state_is_an_answer() {

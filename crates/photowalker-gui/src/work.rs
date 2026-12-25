@@ -25,19 +25,18 @@ pub fn crunch<T: Send + 'static>(
 ) -> impl Future<Output = Option<T>> {
     let (tell, told) = oneshot::channel();
     rayon::spawn(move || {
-        if let Ok(done) = caught(|| Ok(work())) {
+        if let Ok(done) = caught("", || Ok(work())) {
             let _ = tell.send(done);
         }
     });
     async move { told.await.ok() }
 }
 
-/// Makes an error of a panic, which on rayon's threads would end the app. The
-/// photos are files from anywhere, and one that breaks a decoder is no reason
-/// to leave the rest.
-pub fn caught<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
-    catch_unwind(AssertUnwindSafe(work))
-        .unwrap_or_else(|_| Err(anyhow!("photowalker failed on this photo")))
+/// Makes an error of a panic, saying `failed`. On rayon's threads one would end
+/// the app, and elsewhere leave the page waiting. Photos and tracks are files
+/// from anywhere, and one that breaks a decoder is no reason to leave the rest.
+pub fn caught<T>(failed: &'static str, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(anyhow!(failed)))
 }
 
 #[cfg(test)]
@@ -49,6 +48,7 @@ mod tests {
         let broken = || -> Option<u8> { [].first().copied().or_else(|| panic!("a bad photo")) };
         assert_eq!(futures::executor::block_on(crunch(broken)), None);
         assert_eq!(futures::executor::block_on(crunch(|| 1)), Some(1));
-        assert!(caught(|| Ok(broken())).is_err());
+        let said = caught("it failed", || Ok(broken())).expect_err("a panic");
+        assert_eq!(said.to_string(), "it failed");
     }
 }

@@ -7,7 +7,7 @@ use koan_kit::{
     app::*,
     components::{
         BlurHeader, Toolbar, ToolbarButton, moves_window, page_shown,
-        sheet::{self, Layer},
+        sheet::{self, Confirm, Layer},
     },
     theme::{Icon, Look, follow_appearance},
 };
@@ -21,7 +21,7 @@ use crate::{
     settings::Settings,
     start::{Open, Start},
     thumbs,
-    ui::{insets, phone, wide},
+    ui::{count, insets, phone, wide},
     welcome::{Finished, Welcome},
 };
 
@@ -86,6 +86,10 @@ impl Shell {
     }
 
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        // It can restart the app, and changes what photos are placed by.
+        if page == Page::Settings && self.roll.read(cx).is_writing() {
+            return;
+        }
         if page == Page::Settings && self.page != Page::Settings {
             self.behind = self.page;
         }
@@ -107,6 +111,28 @@ impl Shell {
         self.roll.update(cx, |roll, cx| roll.open(paths, cx));
         self.photos.update(cx, |photos, cx| photos.opened(cx));
         self.show(Page::Photos, cx);
+    }
+
+    /// Whether the app may close now. While photos are written it asks, and if
+    /// that is meant, goes once those begun are finished.
+    pub fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let roll = self.roll.read(cx);
+        let Some(run) = roll.run.as_ref().filter(|run| !run.over) else {
+            return true;
+        };
+        let left = run.total - run.done - run.failed;
+        let ask = Confirm {
+            title: "stop tagging?".into(),
+            verb: "stop and quit".into(),
+            destructive: false,
+            lines: vec![format!("{} not tagged yet.", count(left, "photo")).into()],
+            note: Some("Those begun are finished first.".into()),
+        };
+        let roll = self.roll.clone();
+        sheet::confirm(ask, window, cx, move |cx| {
+            roll.update(cx, |roll, cx| roll.leave(cx));
+        });
+        false
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
@@ -156,6 +182,7 @@ impl Render for Shell {
             bar = bar.trailing(
                 ToolbarButton::new("settings", Icon::Settings, "Settings")
                     .help("settings")
+                    .disabled(writing)
                     .on_click(cx.listener(|this, _, _, cx| this.show(Page::Settings, cx))),
             );
         }

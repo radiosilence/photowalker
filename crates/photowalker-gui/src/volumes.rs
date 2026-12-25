@@ -2,6 +2,7 @@
 //! changes.
 
 use std::{
+    collections::BTreeSet,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -29,6 +30,7 @@ pub struct Volume {
 pub struct Volumes {
     pub found: Vec<Volume>,
     watcher: Option<RecommendedWatcher>,
+    watched: BTreeSet<PathBuf>,
     looking: Option<Task<()>>,
     watching: Option<Task<()>>,
 }
@@ -53,6 +55,7 @@ impl Volumes {
                     .await
                     .unwrap_or_default();
                 let told = this.update(cx, |this, cx| {
+                    this.keep_watch();
                     if this.found != found {
                         this.found = found;
                         cx.notify();
@@ -67,19 +70,9 @@ impl Volumes {
 
     fn watch(&mut self, cx: &mut Context<Self>) {
         let (tell, mut told) = mpsc::unbounded();
-        let watcher = notify::recommended_watcher(move |_| {
-            let _ = tell.unbounded_send(());
-        });
         // Without it the list is as it was when the app opened.
-        let Ok(mut watcher) = watcher else { return };
-        for parent in parents() {
-            // Linux makes the user's own folder for the first disk mounted.
-            let there = parent.ancestors().find(|folder| folder.is_dir());
-            if let Some(folder) = there.filter(|folder| *folder != Path::new("/")) {
-                let _ = watcher.watch(folder, RecursiveMode::NonRecursive);
-            }
-        }
-        self.watcher = Some(watcher);
+        self.watcher = watcher(move || drop(tell.unbounded_send(()))).ok();
+        self.keep_watch();
         self.watching = Some(cx.spawn(async move |this, cx| {
             while told.next().await.is_some() {
                 // One disk is several events.
@@ -90,6 +83,43 @@ impl Volumes {
             }
         }));
     }
+}
+
+impl Volumes {
+    /// Watches the folders disks are mounted in. Linux makes the user's own for
+    /// the first disk, so until then it is the nearest above that is watched.
+    fn keep_watch(&mut self) {
+        let Some(watcher) = &mut self.watcher else {
+            return;
+        };
+        let there = |parent: PathBuf| {
+            let found = parent.ancestors().find(|folder| folder.is_dir())?;
+            (found != Path::new("/")).then(|| found.to_owned())
+        };
+        let wanted: BTreeSet<_> = parents().into_iter().filter_map(there).collect();
+        // One that went took its watch with it.
+        for gone in self.watched.difference(&wanted) {
+            let _ = watcher.unwatch(gone);
+        }
+        self.watched.retain(|folder| wanted.contains(folder));
+        for folder in wanted {
+            let watching = self.watched.contains(&folder)
+                || watcher.watch(&folder, RecursiveMode::NonRecursive).is_ok();
+            if watching {
+                self.watched.insert(folder);
+            }
+        }
+    }
+}
+
+/// Tells of changes to what it is given to watch. Linux tells of a folder being
+/// read too, which the list of disks does each time it is made.
+fn watcher(mut changed: impl FnMut() + Send + 'static) -> notify::Result<RecommendedWatcher> {
+    notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_ok_and(|event| !event.kind.is_access()) {
+            changed();
+        }
+    })
 }
 
 /// The folders disks are mounted in. A test's screenshots name their own.
@@ -179,6 +209,22 @@ mod tests {
         let found = list(&[folder.path().into(), "/nowhere/at/all".into()], &mounts);
         let found: Vec<_> = found.iter().map(|v| (v.name.as_ref(), v.camera)).collect();
         assert_eq!(found, [("X-T4", true), ("backup", false)]);
+    }
+
+    /// Linux alone, whose watcher tells of folders being read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_is_only_read_has_not_changed() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (tell, told) = std::sync::mpsc::channel();
+        let mut watcher = watcher(move || drop(tell.send(()))).expect("a watcher");
+        watcher
+            .watch(folder.path(), RecursiveMode::NonRecursive)
+            .expect("watched");
+        list(&[folder.path().into()], "");
+        assert!(told.recv_timeout(Duration::from_millis(500)).is_err());
+        fs::create_dir(folder.path().join("X-T4")).expect("a card");
+        assert!(told.recv_timeout(Duration::from_secs(10)).is_ok());
     }
 
     #[test]

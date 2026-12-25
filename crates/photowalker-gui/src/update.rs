@@ -8,7 +8,10 @@ use koan_kit::{
 };
 use photowalker::credentials;
 
-use crate::prefs::{self, Prefs};
+use crate::{
+    prefs::{self, Prefs},
+    shell::Shell,
+};
 
 /// A build from main is given one of its own.
 pub const VERSION: &str = match option_env!("PHOTOWALKER_VERSION") {
@@ -20,8 +23,11 @@ const BUILD: &str = match option_env!("PHOTOWALKER_BUILD") {
     None => "source",
 };
 
-/// The window that is open, for the updater to ask in.
-pub struct MainWindow(pub AnyWindowHandle);
+/// The window that is open, for the updater and for quitting to ask in.
+pub struct MainWindow {
+    pub window: AnyWindowHandle,
+    pub shell: WeakEntity<Shell>,
+}
 
 impl Global for MainWindow {}
 
@@ -40,8 +46,14 @@ pub fn init(entered: Entered, cx: &mut App) {
         helper: None,
         cache: prefs::cache(),
         state: credentials::directory().unwrap_or_else(|_| prefs::cache()),
-        window: |cx| cx.try_global::<MainWindow>().map(|window| window.0),
-        // The app quits with its window, so there is always one to ask in.
+        // None while photos are written, which is no time to offer a restart:
+        // the update is installed when the app next quits.
+        window: |cx| {
+            let main = cx.try_global::<MainWindow>()?;
+            let shell = main.shell.upgrade()?;
+            let writing = shell.read(cx).roll.read(cx).is_writing();
+            (!writing).then_some(main.window)
+        },
         notice: |said, _| eprintln!("{said}"),
     };
     update::init(app, cx);

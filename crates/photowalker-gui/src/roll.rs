@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::ControlFlow,
     path::PathBuf,
     sync::{
         Arc, Mutex, PoisonError,
@@ -10,7 +11,10 @@ use std::{
     },
 };
 
-use futures::{StreamExt, channel::mpsc};
+use futures::{
+    StreamExt,
+    channel::{mpsc, oneshot},
+};
 use jiff::{
     SignedDuration,
     civil::DateTime,
@@ -40,6 +44,9 @@ use crate::{
 /// Held while Strava is spoken to. Two renewals of one sign-in at once would
 /// lose it, since each makes the other's refresh token worthless.
 pub static STRAVA: Mutex<()> = Mutex::new(());
+
+const BAD_PHOTO: &str = "photowalker failed on this photo";
+const BAD_WALKS: &str = "photowalker failed on these walks";
 
 pub struct Shot {
     pub path: PathBuf,
@@ -139,6 +146,8 @@ pub struct Run {
     pub failed: usize,
     wanted: Arc<AtomicBool>,
     pub over: bool,
+    /// Ends when the last photo begun is whole.
+    whole: Option<oneshot::Receiver<()>>,
 }
 
 impl Run {
@@ -167,13 +176,15 @@ pub struct Roll {
     listed: Arc<Mutex<Listed>>,
     /// Something changed what photos are placed by while they were written.
     stale: bool,
+    /// The app quits once the photos begun are whole.
+    leaving: bool,
     account: Entity<Account>,
     /// Cleared when what is being matched is no longer wanted.
     wanted: Arc<AtomicBool>,
     reading: Option<Task<()>>,
     looking: Option<Task<()>>,
     writing: Option<Task<()>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 enum Wrote {
@@ -199,6 +210,19 @@ impl Roll {
                 this.look(cx);
             }
         });
+        // The system can end the app without asking it, and gives it a moment.
+        let ended = cx.on_app_quit(|this, _| {
+            let run = this.run.as_mut().filter(|run| !run.over);
+            let whole = run.and_then(|run| {
+                run.wanted.store(false, Ordering::Relaxed);
+                run.whole.take()
+            });
+            async move {
+                if let Some(whole) = whole {
+                    let _ = whole.await;
+                }
+            }
+        });
         Self {
             title: SharedString::default(),
             paths: Vec::new(),
@@ -214,17 +238,19 @@ impl Roll {
             run: None,
             listed: Arc::default(),
             stale: false,
+            leaving: false,
             account,
             wanted: Arc::default(),
             reading: None,
             looking: None,
             writing: None,
-            _subscriptions: [changed, moved],
+            _subscriptions: [changed, moved, ended],
         }
     }
 
     /// Finds and reads the photos named, and those in any folder named. What
-    /// was said of the last roll's cameras goes with it.
+    /// was said of the last roll's cameras goes with it, as does leave to
+    /// replace places. Strava is asked again, since a watch may have synced.
     pub fn open(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if self.is_writing() {
             return;
@@ -243,6 +269,8 @@ impl Roll {
         self.run = None;
         self.matching.setting = Setting::default();
         self.matching.cameras.clear();
+        self.replace = false;
+        self.listed = Arc::default();
         self.phase = Phase::Finding;
         cx.notify();
         self.reading = Some(cx.spawn(async move |this, cx| {
@@ -325,11 +353,9 @@ impl Roll {
         shot.located() && !self.replace
     }
 
-    /// Changes what photos are placed by, and places them again.
+    /// Changes what photos are placed by, and places them again; those being
+    /// written have their places, and the rest wait for the run to end.
     pub fn set(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
-        if self.is_writing() {
-            return;
-        }
         change(self);
         self.look(cx);
     }
@@ -364,7 +390,10 @@ impl Roll {
         }
         self.run = None;
         for shot in &mut self.shots {
-            shot.writing = Writing::No;
+            // What went wrong is still so, until it is tried again.
+            if !matches!(shot.writing, Writing::Failed(_)) {
+                shot.writing = Writing::No;
+            }
         }
         let (mut asked, mut photos) = (Vec::new(), Vec::new());
         for (index, shot) in self.shots.iter().enumerate() {
@@ -411,19 +440,32 @@ impl Roll {
         let listed = self.listed.clone();
         let (tell, mut told) = mpsc::unbounded();
         let answer = off(move || {
-            let _alone = STRAVA.lock();
+            // Files wait for nobody.
+            let _alone = (!by_files).then(|| STRAVA.lock());
             // Another change came while this one waited its turn.
             if !wanted.load(Ordering::Relaxed) {
                 return None;
             }
-            let mut listed = listed.lock().unwrap_or_else(PoisonError::into_inner);
-            let matched = matching.place(&photos, &mut listed, &mut |doing| {
-                let _ = tell.unbounded_send(match doing {
-                    Doing::Asking => first.to_owned(),
-                    Doing::Reading(walk) => format!("Reading {}", walk.name),
-                });
+            let matched = caught(BAD_WALKS, || {
+                let mut doing = |doing: Doing| {
+                    let _ = tell.unbounded_send(match doing {
+                        Doing::Asking => first.to_owned(),
+                        Doing::Reading(walk) => format!("Reading {}", walk.name),
+                    });
+                    match wanted.load(Ordering::Relaxed) {
+                        true => ControlFlow::Continue(()),
+                        false => ControlFlow::Break(()),
+                    }
+                };
+                let matched = if by_files {
+                    matching.place(&photos, &mut Listed::default(), &mut doing)
+                } else {
+                    let mut listed = listed.lock().unwrap_or_else(PoisonError::into_inner);
+                    matching.place(&photos, &mut listed, &mut doing)
+                };
+                Ok(Found::new(matched?, asked, &photos, &home))
             });
-            Some(matched.map(|matched| Found::new(matched, asked, &photos, &home)))
+            Some(matched)
         });
         self.looking = Some(cx.spawn(async move |this, cx| {
             while let Some(doing) = told.next().await {
@@ -452,6 +494,12 @@ impl Roll {
             })
             .ok();
         }));
+    }
+
+    /// Asks Strava for its walks again: one may have reached it since.
+    pub fn look_again(&mut self, cx: &mut Context<Self>) {
+        self.listed = Arc::default();
+        self.look(cx);
     }
 
     pub fn is_looking(&self) -> bool {
@@ -589,12 +637,14 @@ impl Roll {
             self.shots[*index].writing = Writing::Waiting;
         }
         let wanted = Arc::new(AtomicBool::new(true));
+        let (end, whole) = oneshot::channel();
         self.run = Some(Run {
             total: work.len(),
             done: 0,
             failed: 0,
             wanted: wanted.clone(),
             over: false,
+            whole: Some(whole),
         });
         cx.notify();
         let (tell, mut told) = mpsc::unbounded();
@@ -607,13 +657,14 @@ impl Roll {
                 }
                 let _ = tell.unbounded_send(Wrote::Begun(index));
                 // Read again, so that what is shown is what is in the file.
-                let done = caught(|| {
+                let done = caught(BAD_PHOTO, || {
                     files::write(&path, place)?;
                     files::read(&path)
                 });
                 let done = done.map_err(|error| format!("{error:#}").into());
                 let _ = tell.unbounded_send(Wrote::Done(index, done));
             });
+            let _ = end.send(());
         });
         self.writing = Some(cx.spawn(async move |this, cx| {
             while let Some(wrote) = told.next().await {
@@ -632,7 +683,9 @@ impl Roll {
                 if let Some(run) = &mut this.run {
                     run.over = true;
                 }
-                if this.stale {
+                if this.leaving {
+                    cx.quit();
+                } else if this.stale {
                     this.look(cx);
                 }
                 cx.notify();
@@ -664,6 +717,15 @@ impl Roll {
             run.wanted.store(false, Ordering::Relaxed);
             cx.notify();
         }
+    }
+
+    /// Quits, once the photos begun are finished.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        if !self.is_writing() {
+            return cx.quit();
+        }
+        self.leaving = true;
+        self.stop(cx);
     }
 }
 
@@ -743,7 +805,7 @@ fn read(paths: Vec<PathBuf>) -> mpsc::UnboundedReceiver<(usize, Result<Taken, Sh
     let (tell, told) = mpsc::unbounded();
     rayon::spawn(move || {
         let _ = paths.par_iter().enumerate().try_for_each(|(index, path)| {
-            let taken = caught(|| files::read(path));
+            let taken = caught(BAD_PHOTO, || files::read(path));
             let taken = taken.map_err(|error| format!("{error:#}").into());
             tell.unbounded_send((index, taken))
         });

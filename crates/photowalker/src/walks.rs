@@ -4,6 +4,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    ops::ControlFlow,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -73,7 +74,8 @@ pub fn duration(text: &str) -> Result<SignedDuration, jiff::Error> {
     }
 }
 
-/// What is under way, for a front end to show.
+/// What is under way, for a front end to show. It answers whether to go on: a
+/// walk is a request that may take a while, and it may no longer want them.
 pub enum Doing<'a> {
     Asking,
     Reading(&'a Walk),
@@ -116,7 +118,7 @@ impl Matching {
         &self,
         photos: &[Photo],
         listed: &mut Listed,
-        doing: &mut dyn FnMut(Doing),
+        doing: &mut dyn FnMut(Doing) -> ControlFlow<()>,
     ) -> Result<Matched> {
         let options = Options {
             setting: self.setting.clone(),
@@ -165,11 +167,14 @@ fn on_strava(
     photos: &[Photo],
     options: &Options,
     listed: &mut Listed,
-    doing: &mut dyn FnMut(Doing),
+    doing: &mut dyn FnMut(Doing) -> ControlFlow<()>,
 ) -> Result<Matched> {
+    const UNWANTED: &str = "nobody is waiting for it any more";
     let mut credentials = Credentials::required()?;
     let strava = Strava::new()?;
-    doing(Doing::Asking);
+    if doing(Doing::Asking).is_break() {
+        bail!(UNWANTED);
+    }
     let (activities, walks) = match options.window(photos) {
         Some((after, before)) => {
             strava.renew(&mut credentials)?;
@@ -195,7 +200,9 @@ fn on_strava(
     let mut failures = 0;
     let outcome = matching::place(photos, &walks, options, |walk| {
         let (id, walk) = (activities[walk].id, &walks[walk]);
-        doing(Doing::Reading(walk));
+        if doing(Doing::Reading(walk)).is_break() {
+            bail!(UNWANTED);
+        }
         // One cropped on Strava since is another walk.
         let name = format!("{id}-{}-{}.json", walk.start, walk.end);
         if let Some(streams) = cache.as_ref().and_then(|cache| cache.get::<Streams>(&name)) {
