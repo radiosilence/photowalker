@@ -3,7 +3,6 @@
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde::Deserialize;
-use std::sync::Arc;
 use std::time::Duration;
 use ureq::http::header::AUTHORIZATION;
 
@@ -132,17 +131,13 @@ fn app_refused(endpoint: &str) -> String {
     format!("Strava's {endpoint} endpoint refused the app's own ID or secret")
 }
 
-/// rustls with webpki's roots compiled in, since a scratch image has no
-/// certificate store, and on ring, which builds for musl without CMake. rustls
-/// deprecates ring's provider for lacking post-quantum key exchange.
-#[allow(deprecated)]
+/// ureq's own choice of TLS: rustls on aws-lc-rs, whose first offer is the
+/// hybrid post-quantum key exchange X25519MLKEM768, so that a connection
+/// recorded today does not give up the secret or a token to a quantum computer
+/// later. webpki's roots are compiled in, since a scratch image has no
+/// certificate store.
 fn agent() -> ureq::Agent {
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .build();
     ureq::Agent::config_builder()
-        .tls_config(tls)
         .timeout_global(Some(PATIENCE))
         // The secret goes to the address above and nowhere it points to.
         .max_redirects(0)

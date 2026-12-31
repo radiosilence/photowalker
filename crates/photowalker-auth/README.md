@@ -10,6 +10,8 @@ Holds the secret of photowalker's Strava app, at [photowalker.blit.cc](https://p
 
 Bodies are forms. The sign-in page sends the browser back to photowalker on the user's own computer, and activities are read from Strava directly, so what passes through here is a code or a token on its way to Strava and the tokens on their way back. None of it is stored or logged.
 
+The connection to Strava prefers the post-quantum key exchange X25519MLKEM768 ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024)), since the secret and the refresh tokens outlive it: a recording of it should not give them up to a later quantum computer. If Strava stopped accepting that, the connection would fall back to elliptic curves alone.
+
 Strava's own refusals keep their status. This service answers 502 when Strava cannot be reached or refuses the app itself, which means the ID or secret is wrong, and 503 when too many requests are waiting on Strava. It limits nobody by address: whatever stands in front of it does.
 
 ## Running it
