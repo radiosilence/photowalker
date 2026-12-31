@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.2
+
+### Added
+
+- **Homebrew installs the Mac app.** `brew install --cask radiosilence/tap/photowalker` takes the latest release, and the app then updates itself.
+
+### Security
+
+- **zbus 6.9.0 on Linux.** Another program of the same user could cut the app off from the desktop's D-Bus with one malformed message (RUSTSEC-2026-0724). The accessibility layer uses zbus 5, where 5.19.2 has the fix.
+- **zbus 6.10.0.** Fixes RUSTSEC-2026-0740 where the Linux app uses zbus 6, as 5.19.2 does where it uses zbus 5.
+- **zvariant 5.15.2.** Fixes RUSTSEC-2026-0741.
+- **zbus 5.19.2.** Fixes RUSTSEC-2026-0740.
+
+### Internal
+
+- **The latest release is the newest one that has everything.** A release whose Mac app waited long enough for a Mac could finish after the next one and take its place.
+- **Renovate alone updates dependencies.** Dependabot opened the same updates beside it.
+- **Only `main` can publish to crates.io.** The publish job runs in a GitHub environment that no other branch may use.
+- **Cargo dependencies updated.** `base64`, `notify`.
+
 ## 0.2.1
 
 ### Changed
