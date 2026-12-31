@@ -1,5 +1,5 @@
 use super::*;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
 use std::thread;
@@ -149,4 +149,23 @@ async fn a_strava_that_is_down_or_sends_us_elsewhere_is_a_502() {
         assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
     }
     assert_eq!(sent.try_iter().count(), 1);
+}
+
+/// Read off the wire, where a handshake names its groups in the clear, since
+/// ureq does not say what it offers.
+#[test]
+fn strava_is_offered_a_post_quantum_key_exchange() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("https://{}/oauth", listener.local_addr().expect("address"));
+    let client = thread::spawn(|| Strava::new(url, "12".into(), "hush".into()).revoke("b"));
+    let (mut stream, _) = listener.accept().expect("accept");
+    let mut header = [0; 5];
+    stream.read_exact(&mut header).expect("header");
+    let mut hello = vec![0; u16::from_be_bytes([header[3], header[4]]).into()];
+    stream.read_exact(&mut hello).expect("hello");
+    drop((stream, listener));
+    assert!(client.join().expect("client").is_err());
+    // A key share for X25519MLKEM768, 0x11EC, and its length of 1216.
+    let share = [0x11, 0xEC, 0x04, 0xC0];
+    assert!(hello.windows(4).any(|bytes| bytes == share), "{hello:x?}");
 }

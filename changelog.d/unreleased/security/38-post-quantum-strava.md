@@ -1,0 +1,1 @@
+- **The sign-in service's connections to Strava use post-quantum key exchange.** They carry the app's secret, sign-in codes and tokens, which a recording could have given up to a later quantum computer. rustls now runs on aws-lc-rs instead of ring, which has no such exchange, and agrees X25519MLKEM768 with Strava.
